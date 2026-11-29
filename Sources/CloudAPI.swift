@@ -16,6 +16,7 @@ struct CloudTitle: Codable, Equatable {
 }
 struct CloudFailure: LocalizedError {
     let message: String
+    var status: Int? = nil
     var errorDescription: String? { message }
 }
 struct CloudPage {
@@ -23,11 +24,11 @@ struct CloudPage {
     static func parse(_ payload: [String: Any]) throws -> CloudPage {
         guard payload["errors"] == nil, let root = payload["data"] as? [String: Any], let apps = root["apps"] as? [String: Any], let items = apps["items"] as? [[String: Any]], let page = apps["pageInfo"] as? [String: Any], let more = page["hasNextPage"] as? Bool else { throw CloudFailure(message: "NVIDIA catalog query rejected or malformed.") }
         let games = items.compactMap { item -> CloudTitle? in
-            guard let id = item["id"] as? String, let title = item["title"] as? String, !title.isEmpty else { return nil }
+            guard let id = CloudCatalogWire.identifier(item["id"]), let title = item["title"] as? String, !title.isEmpty else { return nil }
             let images = item["images"] as? [String: Any] ?? [:]
             let gfn = item["gfn"] as? [String: Any] ?? [:]
             let options = (item["variants"] as? [[String: Any]] ?? []).compactMap { variant -> LaunchVariant? in
-                guard let id = variant["id"] as? String, let n = Int(id), n > 0 else { return nil }
+                guard let id = CloudCatalogWire.identifier(variant["id"]), let n = Int(id), n > 0 else { return nil }
                 return LaunchVariant(id: id, store: variant["appStore"] as? String ?? "Auto")
             }
             return CloudTitle(id: id, title: title, publisher: item["publisherName"] as? String ?? "", description: item["shortDescription"] as? String ?? "", image: (images["GAME_BOX_ART"] ?? images["TV_BANNER"] ?? images["HERO_IMAGE"]) as? String, variants: options, state: gfn["playabilityState"] as? String)
@@ -50,36 +51,114 @@ struct CloudAllocation {
         return CloudAllocation(id: id, status: status, data: session)
     }
 }
+// Catalog request profiles follow the supplied upstream iOS and Decky sources.
+// Public browsing never carries account credentials or grants session access.
+enum CloudCatalogWire {
+    enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session }
+    static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
+    static func identifier(_ value: Any?) -> String? {
+        if let text = value as? String, !text.isEmpty { return text }
+        if let number = value as? Int { return String(number) }
+        return nil
+    }
+    static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
+        switch endpoint {
+        case .publicInfo, .publicCatalog:
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.3.1 (iOS)"]
+        case .serverInfo, .authenticated:
+            var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
+            if endpoint == .authenticated {
+                headers["Accept"] = "application/json, text/plain, */*"
+                headers["Content-Type"] = "application/json"
+                headers["Origin"] = "https://play.geforcenow.com"
+                headers["Referer"] = "https://play.geforcenow.com/"
+                headers["nv-client-type"] = "NATIVE"
+                headers["nv-client-streamer"] = "NVIDIA-CLASSIC"
+                headers["nv-browser-type"] = "CHROME"
+            }
+            return headers
+        case .session:
+            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"IOS", "nv-device-type":"MOBILE", "nv-device-make":"APPLE", "x-device-id":device, "User-Agent":"OpenNOWLegacy/0.3 (iOS)"]
+        }
+    }
+    static func canUsePublicCatalog(_ error: Error) -> Bool {
+        guard let failure = error as? CloudFailure else { return false }
+        guard let status = failure.status else { return true }
+        return [400, 404, 405, 422].contains(status) || (500...599).contains(status)
+    }
+    static func canUseDefaultVPC(_ error: Error) -> Bool { canUsePublicCatalog(error) }
+    static func vpc(_ response: [String: Any]) -> String? {
+        guard let value = (response["requestStatus"] as? [String:Any])?["serverId"] as? String, !value.isEmpty else { return nil }
+        return value
+    }
+    static let publicQuery = """
+    query DeckyCatalog($vpcId: String!, $locale: String!, $first: Int!, $after: String!) {
+      apps(vpcId: $vpcId, language: $locale, first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        items { id title images { GAME_BOX_ART TV_BANNER HERO_IMAGE GAME_LOGO KEY_ART }
+          variants { id appStore storeId } }
+      }
+    }
+    """
+}
 final class CloudAPI {
     private let token: String
-    private let http = URLSession(configuration: .ephemeral)
+    private let http: URLSession
+    private(set) var catalogSource = "NVIDIA catalog"
     private let client = UUID().uuidString
     private let device: String
     private let base = "https://prod.cloudmatchbeta.nvidiagrid.net"
-    init(_ tokens: LegacyTokens, device: String) { token = tokens.idToken ?? tokens.accessToken; self.device = device }
-    private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, catalog: Bool = false, done: @escaping (Result<[String: Any], Error>) -> Void) {
+    init(_ tokens: LegacyTokens, device: String, http: URLSession = URLSession(configuration: .ephemeral)) { token = tokens.idToken ?? tokens.accessToken; self.device = device; self.http = http }
+    private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, endpoint: CloudCatalogWire.Endpoint = .session, done: @escaping (Result<[String: Any], Error>) -> Void) {
         var req = URLRequest(url: url, timeoutInterval: 30); req.httpMethod = method
-        let headers = ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id": catalog ? "ec7e38d4-03af-4b58-b131-cfb0495903ab" : client, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"IOS", "nv-device-type":"MOBILE", "nv-device-make":"APPLE", "x-device-id":device, "User-Agent":"OpenNOWLegacy/0.3 (iOS)" ]
+        let headers = CloudCatalogWire.headers(endpoint, token: token, client: client, device: device)
+        let stage = "\(method) \(url.host ?? "NVIDIA")\(url.path)"
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         if let body = body { do { req.httpBody = try JSONSerialization.data(withJSONObject: body) } catch { done(.failure(error)); return } }
         http.dataTask(with: req) { data, response, error in
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
-                guard (200...299).contains(response.statusCode) else { throw CloudFailure(message: "NVIDIA returned HTTP \(response.statusCode).") }
+                guard (200...299).contains(response.statusCode) else { throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).", status: response.statusCode) }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
-                guard let data = data, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudFailure(message: "Malformed service response.") }; return json
+                guard let data = data, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudFailure(message: "\(stage): malformed service response.") }; return json
             }; DispatchQueue.main.async { done(result) }
         }.resume()
     }
     func catalog(progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
-        call(URL(string: base + "/v2/serverInfo")!, catalog: true) { result in
-            do {
-                let response = try result.get(); let vpc = (response["requestStatus"] as? [String: Any])?["serverId"] as? String ?? "GFN-PC"
-                self.page(vpc: vpc, cursor: "", visited: [], games: [], progress: progress, done: done)
-            } catch { done(.failure(error)) }
+        catalogSource = "NVIDIA catalog"
+        call(URL(string: base + "/v2/serverInfo")!, endpoint: .serverInfo) { result in
+            let vpc: String
+            switch result {
+            case .success(let response): vpc = CloudCatalogWire.vpc(response) ?? "GFN-PC"
+            case .failure(let error):
+                guard CloudCatalogWire.canUseDefaultVPC(error) else { done(.failure(error)); return }
+                vpc = "GFN-PC"
+            }
+            self.page(vpc: vpc, cursor: "", visited: [], games: [], publicCatalog: false, progress: progress) { result in
+                switch result {
+                case .success: done(result)
+                case .failure(let error):
+                    guard CloudCatalogWire.canUsePublicCatalog(error) else { done(.failure(error)); return }
+                    self.publicBrowse(previousError: error, progress: progress, done: done)
+                }
+            }
         }
     }
-    private func page(vpc: String, cursor: String, visited: Set<String>, games: [CloudTitle], progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
+    private func publicBrowse(previousError: Error, progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
+        catalogSource = "NVIDIA public catalog (not your library)"
+        progress(0)
+        call(URL(string: base + "/v2/serverInfo")!, endpoint: .publicInfo) { result in
+            // Same default as upstream Decky's public catalog. Browsing only; never used to select a streaming server.
+            let vpc = (try? result.get()).flatMap(CloudCatalogWire.vpc) ?? "NP-AMS-08"
+            self.page(vpc: vpc, cursor: "", visited: [], games: [], publicCatalog: true, progress: progress) { result in
+                switch result {
+                case .success: done(result)
+                case .failure(let error): done(.failure(CloudFailure(message: "Account catalog: \(previousError.localizedDescription)\nPublic catalog: \(error.localizedDescription)")))
+                }
+            }
+        }
+    }
+    private func page(vpc: String, cursor: String, visited: Set<String>, games: [CloudTitle], publicCatalog: Bool, progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
         guard visited.count < 100, !visited.contains(cursor) else { done(.failure(CloudFailure(message: "Catalog pagination stalled."))); return }
         let query = """
         query CompleteCatalog($vpcId: String!, $cursor: String!, $filters: AppFilterFields!, $sort: String!) {
@@ -90,9 +169,14 @@ final class CloudAPI {
           }
         }
         """
-        call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":query, "variables":["vpcId":vpc,"cursor":cursor,"filters":[String:Any](),"sort":"itemMetadata.relevance:DESC,sortName:ASC"]], catalog: true) { result in
-            do { let page = try CloudPage.parse(result.get()); var seen = Set(games.map{$0.id}); let combined = games + page.games.filter{seen.insert($0.id).inserted}; progress(combined.count)
-                if let next = page.next { self.page(vpc: vpc, cursor: next, visited: visited.union([cursor]), games: combined, progress: progress, done: done) } else { done(.success(combined)) }
+        let variables: [String:Any] = publicCatalog ? ["vpcId":vpc,"locale":"en_US","first":250,"after":cursor] : ["vpcId":vpc,"cursor":cursor,"filters":[String:Any](),"sort":"itemMetadata.relevance:DESC,sortName:ASC"]
+        let url = URL(string: publicCatalog ? "https://public.games.geforce.com/graphql" : "https://games.geforce.com/graphql")!
+        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : query,"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
+            do {
+                let page = try CloudPage.parse(result.get()); var seen = Set(games.map{$0.id}); let combined = games + page.games.filter{seen.insert($0.id).inserted}; progress(combined.count)
+                if let next = page.next { self.page(vpc: vpc, cursor: next, visited: visited.union([cursor]), games: combined, publicCatalog: publicCatalog, progress: progress, done: done) }
+                else if combined.isEmpty { done(.failure(CloudFailure(message: "NVIDIA returned an empty catalog."))) }
+                else { done(.success(combined)) }
             } catch { done(.failure(error)) }
         }
     }

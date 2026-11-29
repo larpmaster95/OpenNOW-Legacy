@@ -2,6 +2,7 @@ import UIKit
 
 final class CatalogController: UITableViewController, UISearchResultsUpdating {
     private var games = [CloudTitle](), shown = [CloudTitle](), generation = UUID(), loading = false, signedKey: String?
+    private var lastError: String?
     private var favorites = Set(UserDefaults.standard.stringArray(forKey: "cloudFavorites") ?? []), favoriteOnly = false
     private let search = UISearchController(searchResultsController: nil), status = UILabel(), cache = NSCache<NSURL, UIImage>()
     private var api: CloudAPI?
@@ -10,24 +11,24 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
         navigationItem.searchController = search; navigationItem.hidesSearchBarWhenScrolling = false; search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.barStyle = .black; search.searchBar.placeholder = "Search games or stores"; definesPresentationContext = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Favorites", style: .plain, target: self, action: #selector(toggleFilter))
         refreshControl = UIRefreshControl(); refreshControl?.tintColor = mint; refreshControl?.addTarget(self, action: #selector(refresh), for: .valueChanged)
-        status.textColor = muted; status.font = .systemFont(ofSize: 14); status.numberOfLines = 0; status.textAlignment = .center; status.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 72); tableView.tableHeaderView = status; status.text = "Sign in to load your NVIDIA catalog."
+        status.textColor = muted; status.font = .systemFont(ofSize: 14); status.numberOfLines = 0; status.textAlignment = .center; status.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 130); tableView.tableHeaderView = status; status.text = "Sign in to load your NVIDIA catalog."
     }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); let key = LegacyAccount.load().flatMap { $0.valid ? $0.accessToken : nil }; if key != signedKey || (games.isEmpty && !loading) { refresh() } }
     @objc private func refresh() {
         let tokens = LegacyAccount.load(); let key = tokens.flatMap { $0.valid ? $0.accessToken : nil }
         if loading && key == signedKey { return }
-        if key != signedKey { games = []; cache.removeAllObjects(); update() }; signedKey = key; generation = UUID(); let current = generation
+        if key != signedKey { games = []; cache.removeAllObjects(); update() }; signedKey = key; generation = UUID(); let current = generation; lastError = nil
         guard let tokens = tokens, tokens.valid else { api = nil; games = []; loading = false; update(); status.text = "Sign in using the Account tab, then return here."; refreshControl?.endRefreshing(); return }
         let device = UserDefaults.standard.string(forKey: "legacyDeviceIdentifier") ?? UUID().uuidString; UserDefaults.standard.set(device, forKey: "legacyDeviceIdentifier")
         let client = CloudAPI(tokens, device: device); api = client; loading = true; status.text = "Loading NVIDIA catalog…"; refreshControl?.beginRefreshing()
-        client.catalog(progress: { [weak self] n in guard let self = self, self.generation == current else { return }; self.status.text = "Loading catalog • \(n) games" }, done: { [weak self] result in
+        client.catalog(progress: { [weak self] n in guard let self = self, self.generation == current else { return }; self.status.text = "Loading \(client.catalogSource) • \(n) games" }, done: { [weak self] result in
             guard let self = self, self.generation == current else { return }; self.loading = false; self.refreshControl?.endRefreshing()
-            switch result { case .success(let games): self.games = games; self.update(); case .failure(let error): self.update(); self.status.text = error.localizedDescription + "\nPull to retry." }
+            switch result { case .success(let games): self.games = games; self.update(); case .failure(let error): self.lastError = error.localizedDescription; self.update() }
         })
     }
     @objc private func toggleFilter() { favoriteOnly.toggle(); navigationItem.rightBarButtonItem?.title = favoriteOnly ? "All games" : "Favorites"; update() }
     func updateSearchResults(for searchController: UISearchController) { update() }
-    private func update() { let q = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); shown = games.filter { $0.matches(q) && (!favoriteOnly || favorites.contains($0.id)) }; status.text = "\(shown.count) games • NVIDIA catalog"; tableView.reloadData() }
+    private func update() { let q = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); shown = games.filter { $0.matches(q) && (!favoriteOnly || favorites.contains($0.id)) }; status.text = lastError.map { $0 + "\nPull to retry." } ?? "\(shown.count) games • \(api?.catalogSource ?? "NVIDIA catalog")"; tableView.reloadData() }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { shown.count }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "game") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "game")

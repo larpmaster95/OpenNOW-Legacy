@@ -19,7 +19,7 @@ final class SettingsController: UITableViewController {
         } else if indexPath.section == 1 {
             cell.textLabel?.text = "Open NVIDIA account website"; cell.detailTextLabel?.text = "Manage your account on NVIDIA"; cell.accessoryType = .disclosureIndicator
         } else {
-            cell.textLabel?.text = "OpenNOW Legacy 0.3"; cell.detailTextLabel?.text = "iOS 12 target • Unofficial • Streaming preview"; cell.selectionStyle = .none
+            cell.textLabel?.text = "OpenNOW Legacy 0.3.1"; cell.detailTextLabel?.text = "iOS 12 target • Unofficial • Streaming preview"; cell.selectionStyle = .none
         }
         return cell
     }

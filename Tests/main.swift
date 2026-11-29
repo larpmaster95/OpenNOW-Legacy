@@ -35,3 +35,65 @@ let url = SessionConnectionPolicy.signInURL(base:"wss://example.org/nvst/",peerN
 let sdp = NativeStreamSDP.buildNvstSDP(offerSDP:"", localAnswerSDP:"", profile:StreamVideoProfile(StreamPreset.choices[0]), settings:AppSettings(), codec:.h264)
 precondition(sdp.contains("a=video.clientViewportWd:640") && sdp.contains("a=vqos.bw.maximumBitrateKbps:3000"))
 print("PASS: authenticated catalog parsing, launch variant IDs, session readiness, ad requirement, signaling URL and low-bitrate SDP")
+
+// Exercise the actual HTTP request flow without NVIDIA credentials or network access.
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+let infoHeaders = CloudCatalogWire.headers(.serverInfo, token: "fixture", client: "client", device: "device")
+let graphqlHeaders = CloudCatalogWire.headers(.authenticated, token: "fixture", client: "client", device: "device")
+precondition(infoHeaders["nv-client-type"] == "BROWSER" && infoHeaders["nv-client-streamer"] == "WEBRTC")
+precondition(graphqlHeaders["nv-client-streamer"] == "NVIDIA-CLASSIC" && graphqlHeaders["Origin"] == "https://play.geforcenow.com")
+precondition(CloudCatalogWire.headers(.publicCatalog, token: "fixture", client: "client", device: "device")["Authorization"] == nil)
+precondition(!CloudCatalogWire.canUsePublicCatalog(CloudFailure(message: "denied", status: 403)))
+final class CatalogStub: URLProtocol {
+    static var handler: ((URLRequest) -> (Int, [String:Any]))!
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (code, body) = Self.handler(request)
+        let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type":"application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: body))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+func testCatalog(_ handler: @escaping (URLRequest) -> (Int, [String:Any]), check: (Result<[CloudTitle],Error>, String) -> Void) {
+    CatalogStub.handler = handler
+    let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [CatalogStub.self]
+    let session = URLSession(configuration: configuration)
+    let api = CloudAPI(LegacyTokens(accessToken:"access-fixture", idToken:"id-fixture", expiresAt:Date().addingTimeInterval(100)), device:"device", http:session)
+    var output: Result<[CloudTitle],Error>?
+    api.catalog(progress: {_ in}, done: {output = $0})
+    let deadline = Date().addingTimeInterval(5)
+    while output == nil && Date() < deadline { _ = RunLoop.current.run(mode:.default, before:Date().addingTimeInterval(0.02)) }
+    guard let result = output else { fatalError("catalog callback timed out") }
+    check(result, api.catalogSource); session.invalidateAndCancel()
+}
+let catalogFixture: [String:Any] = ["data":["apps":["items":[["id":"game","title":"Fixture Game","variants":[["id":1234,"appStore":"STEAM"]]]],"pageInfo":["hasNextPage":false]]]]
+var calls = 0
+testCatalog({ request in
+    calls += 1
+    if request.url!.path == "/v2/serverInfo" { precondition(request.value(forHTTPHeaderField:"nv-client-type") == "BROWSER"); return (400, [:]) }
+    precondition(request.url!.host == "games.geforce.com" && request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
+    return (200, catalogFixture)
+}, check: { result, source in
+    precondition((try! result.get()).first?.variants.first?.id == "1234" && source == "NVIDIA catalog" && calls == 2)
+})
+calls = 0
+testCatalog({ request in
+    calls += 1
+    if request.url!.path == "/v2/serverInfo" { return (200,["requestStatus":["serverId":"fixture-vpc"]]) }
+    if request.url!.host == "games.geforce.com" { return (400, [:]) }
+    precondition(request.url!.host == "public.games.geforce.com" && request.value(forHTTPHeaderField:"Authorization") == nil)
+    return (200,catalogFixture)
+}, check: { result, source in
+    precondition((try! result.get()).count == 1 && source.contains("public") && calls == 4)
+})
+calls = 0
+testCatalog({ _ in calls += 1; return (403, [:]) }, check: { result, _ in
+    if case .failure(let error) = result { precondition(error.localizedDescription.contains("serverInfo: HTTP 403")) } else { fatalError("403 accepted") }
+    precondition(calls == 1)
+})
+print("PASS: upstream headers, server-info HTTP 400 recovery, public catalog fallback without credentials, numeric IDs and 403 handling")
