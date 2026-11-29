@@ -1,9 +1,21 @@
-# OpenNOW Legacy 0.4.3 — Server selection
+# OpenNOW Legacy 0.4.5 — Desktop request schema alignment
+
+The original desktop OpenNOW was reported to stream Genshin Impact with WebRTC. Compared against the supplied desktop `native/opennow-core/src/cloudmatch.rs` and `dlss.rs`. This patch serializes the catalog variant appId as an integer (not a string), uses null partnerCustomData, adds preferredController, cloudGsync, mouseMovementFlags, hidDevices and neutral DLSS fields, and removes extra non-desktop metadata. Browser headers, platform, provider authorization, genuine account facts, region selection and media code are unchanged (apart from version strings). Desktop uses different native headers; this is not a byte-for-byte desktop request or proof of live compatibility. The desktop source hardcodes adult age; we explicitly do not reproduce that. No bypass of account eligibility, ads, parental controls, or authorization.
+
+Test Genshin Impact first with the same authorized account, store, region and resolution as the working desktop session. End the desktop session before the test. If allocation still fails, copy the sanitized error. Local tests and syntax parsing only; no live NVIDIA or Apple SDK testing.
+
+## 0.4.4 — Allocation metadata update
+
+The official client works with the same account, but Legacy returns HTTP 500. This update advertises the already implemented virtual gamepad and requests provider-supplied age (only an explicit numeric `age` returned by NVIDIA userinfo) and storefront link metadata (only explicit authenticated response values). Unknown facts are omitted; no hardcoded ages, link or entitlement claims. Metadata lookup HTTP 401/403 stops launch. No raw response, age value, user identifier or token is logged. The two read-only queries may not provide these fields in practice. The provider still controls eligibility, region, parental controls and allocation. No automatic allocation retries. Real HTTP 500 resolution is unverified.
+
+Diagnostic errors now indicate whether age and link metadata were supplied, without revealing the age or user identifier. The original OpenNOW source hardcodes age; this project deliberately does not. If allocation remains rejected, use the official client and compare with a legitimate upstream desktop test; do not modify eligibility data.
+
+## 0.4.3 — Server selection
 
 Use Games → Server to fetch authenticated NVIDIA server locations. Select only locations offered by the official client for your account. The choice lasts until catalog refresh. Allocation, polling and deletion use the same selected endpoint. No new age, account, ownership or region claims are sent. HTTP 500 is not confirmed fixed; if discovery fails, use Automatic and test the official client.
 
 
-## 0.4.3
+## 0.4.2
 
 - Default to Balanced 720p/30 on fresh settings; preserve existing explicit choices. Select Balanced manually if previously using Low data.
 - Display machine status description and full 32-bit unified/session error codes when supplied, without logging raw responses or tokens.
@@ -52,12 +64,12 @@ Independent, unofficial iOS 12 ARM64 project, adapted from the supplied OpenNOW 
 ## Compile from Windows with GitHub Actions
 
 1. Extract this ZIP. Create a new empty private repository on GitHub. Do not add a README or .gitignore on the website if using the commands below.
-2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.3` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
+2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.5` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
 
 ```cmd
 git init
 git add .
-git commit -m "OpenNOW Legacy 0.4.0"
+git commit -m "OpenNOW Legacy 0.4.5"
 git branch -M main
 git remote add origin https://github.com/YOUR-NAME/REPO.git
 git push -u origin main
@@ -65,7 +77,7 @@ git push -u origin main
 
 If Git asks for your author name/email, configure them locally; authenticate through Git Credential Manager. Do not put credentials or NVIDIA tokens in the repo.
 3. On GitHub: Actions > iOS legacy build > Run workflow > choose `hosted` > Run workflow. Actions must be enabled. The workflow uses `macos-15` and Xcode 16.4, which Apple does NOT officially support for iOS 12 deployment. This hosted mode is experimental and can fail at compilation, linking or on-device launch. It must not silently increase the deployment target.
-4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.3-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
+4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.5-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
 5. If it fails, open the red build step and copy the first relevant `error:` lines. There is no guarantee that changing Xcode flags fixes SDK incompatibility.
 
 ## Supported legacy compiler

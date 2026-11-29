@@ -101,18 +101,31 @@ print("PASS: upstream headers, server-info HTTP 400 recovery, public catalog fal
 let sessionGame = try CloudPage.parse(catalogFixture).games[0]
 let sessionVariant = sessionGame.variants[0]
 let profile = StreamVideoProfile(StreamPreset.choices[1])
-let sessionBody = CloudSessionWire.body(sessionGame, variant: sessionVariant, profile: profile, device:"device")["sessionRequestData"] as! [String:Any]
-precondition(sessionBody["appId"] as? String == "1234")
+let sessionBody = try CloudSessionWire.body(sessionGame, variant: sessionVariant, profile: profile, device:"device")["sessionRequestData"] as! [String:Any]
+precondition(sessionBody["appId"] as? Int64 == 1234 && !(sessionBody["appId"] is String))
+precondition(sessionBody["preferredController"] as? Int == 2 && sessionBody["partnerCustomData"] is NSNull)
+let features = sessionBody["requestedStreamingFeatures"] as! [String:Any]
+precondition(features["cloudGsync"] as? Bool == false && features["mouseMovementFlags"] as? Int == 0 && features["hidDevices"] is NSNull)
+precondition((features["dlssOverrides"] as? [String:Int]) == ["srMode":0,"srModel":0,"srScale":100,"rrModel":0,"fgMode":0,"fgModel":0])
+precondition(sessionBody["transport"] == nil && sessionBody["requestedAudioFormat"] == nil)
+precondition((try? CloudSessionWire.body(sessionGame, variant:LaunchVariant(id:"not-a-number",store:"STEAM"),profile:profile,device:"device")) == nil)
 precondition(sessionBody["clientPlatformName"] as? String == "browser")
 precondition(sessionBody["userAge"] == nil && sessionBody["accountLinked"] == nil)
-precondition(sessionBody["remoteControllersBitmap"] as? Int == 0)
+precondition(sessionBody["remoteControllersBitmap"] as? Int == 1 && sessionBody["availableSupportedControllers"] as? [Int] == [2])
 precondition(sessionBody["enablePersistingInGameSettings"] as? Bool == false)
 precondition(sessionBody["secureRTSPSupported"] as? Bool == false)
 let metadata = Dictionary(uniqueKeysWithValues: (sessionBody["metaData"] as! [[String:String]]).map { ($0["key"]!, $0["value"]!) })
-precondition(metadata["GSStreamerType"] == "WebRTC" && metadata["clientPhysicalResolution"] == "{\"horizontalPixels\":1280,\"verticalPixels\":720}")
-precondition(metadata["OpenNOWStreamSettingsSignature"]?.contains("transport=webrtc") == true)
+precondition(Set(metadata.keys) == Set(["wssignaling","SubSessionId","surroundAudioInfo","GSStreamerType"]))
+precondition(metadata["GSStreamerType"] == "WebRTC" && metadata["wssignaling"] == "1" && UUID(uuidString:metadata["SubSessionId"] ?? "") != nil)
 func testStart(_ variant: LaunchVariant, handler: @escaping (URLRequest) -> (Int, [String:Any]), check: (Result<CloudAllocation,Error>) -> Void) {
-    CatalogStub.handler = handler
+    CatalogStub.handler = { request in
+        if request.url!.path == "/userinfo" {
+            precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer access-fixture")
+            return (200,["age":17])
+        }
+        if request.url!.path == "/graphql" { return (200,["data":["userAccount":["storesData":[["store":"STEAM","accountLinkingData":NSNull()]]]]]) }
+        return handler(request)
+    }
     let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
     let session = URLSession(configuration: config)
     let api = CloudAPI(LegacyTokens(accessToken:"access-fixture", idToken:"id-fixture", expiresAt:Date().addingTimeInterval(100)), device:"device", http:session)
@@ -132,12 +145,19 @@ testStart(sessionVariant, handler: { request in
     precondition(request.value(forHTTPHeaderField:"nv-device-os") == "WINDOWS")
     precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
     precondition(request.value(forHTTPHeaderField:"nv-browser-type") == "CHROME")
+    let body = (try! JSONSerialization.jsonObject(with:request.httpBody!)) as! [String:Any]
+    let allocation = body["sessionRequestData"] as! [String:Any]
+    precondition(allocation["userAge"] as? Int == 17 && allocation["accountLinked"] as? Bool == false)
+    precondition(allocation["remoteControllersBitmap"] as? Int == 1)
+    precondition(allocation["appId"] as? Int == 1234 && !(allocation["appId"] is String))
+    precondition(allocation["partnerCustomData"] is NSNull && allocation["preferredController"] as? Int == 2)
+    precondition((allocation["requestedStreamingFeatures"] as? [String:Any])?["hidDevices"] is NSNull)
     return (500,["requestStatus":["statusCode":42,"statusDescription":"Invalid resolution private-token"],"secret":"not for logs"])
 }, check: { result in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("browser / WebRTC (0.4.3)"))
+    precondition(message.contains("browser / WebRTC (0.4.5)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link not linked"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -185,6 +205,7 @@ let regionalHTTP = URLSession(configuration: regionalConfig)
 let regionalAPI = CloudAPI(LegacyTokens(accessToken:"access-fixture",idToken:"id-fixture",expiresAt:Date().addingTimeInterval(100)),device:"device",http:regionalHTTP)
 var regionCalls = [String](), finished = false
 CatalogStub.handler = { request in
+    if request.url!.path == "/userinfo" || request.url!.path == "/graphql" { return (200,[:]) }
     regionCalls.append(request.httpMethod! + " " + request.url!.host! + request.url!.path)
     if request.url!.path == "/v2/serverInfo" { return (200,regionFixture) }
     precondition(request.url!.host == "fixture.cloudmatchbeta.nvidiagrid.net")
@@ -207,3 +228,32 @@ while !finished && Date() < regionDeadline { _ = RunLoop.current.run(mode:.defau
 precondition(finished && regionCalls.count == 4)
 regionalHTTP.invalidateAndCancel()
 print("PASS: authenticated region discovery, safe host validation and session endpoint pinning")
+
+precondition(CloudLaunchFacts.providerAge(["age":16]) == 16 && CloudLaunchFacts.providerAge(["age":true]) == nil && CloudLaunchFacts.providerAge([:]) == nil)
+let linkedFixture: [String:Any] = ["data":["userAccount":["storesData":[["store":"EPIC_GAMES_STORE","accountLinkingData":["userIdentifier":"private-fixture","expiresIn":100]]]]]]
+precondition(CloudLaunchFacts.providerLink(linkedFixture,store:"EPIC") == true && CloudLaunchFacts.providerLink(linkedFixture,store:"STEAM") == nil)
+precondition(CloudLaunchFacts.providerLink(["errors":[[:]]],store:"EPIC") == nil)
+print("PASS: explicit provider age/link metadata, unknown omitted, virtual gamepad allocation, no private fields in diagnostics")
+
+func testPreflight(_ responseCode: Int, cancelled: Bool) {
+    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
+    let http = URLSession(configuration: config)
+    let api = CloudAPI(LegacyTokens(accessToken:"access-fixture",idToken:"id-fixture",expiresAt:Date().addingTimeInterval(100)),device:"device",http:http)
+    var seen = [String](), output: Result<CloudAllocation,Error>?
+    CatalogStub.handler = { request in
+        seen.append(request.url!.path)
+        if request.url!.path == "/userinfo" { return (responseCode,[:]) }
+        if request.url!.path == "/graphql" { return (200,[:]) }
+        fatalError("Allocation after cancellation or denied authorization")
+    }
+    api.start(sessionGame,variant:sessionVariant,profile:profile,isCancelled:{cancelled}) { output = $0 }
+    let end = Date().addingTimeInterval(5)
+    while output == nil && Date() < end { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+    guard case .failure(let error)? = output else { fatalError("Expected failure") }
+    if cancelled { precondition(error.localizedDescription.contains("cancelled") && seen == ["/userinfo","/graphql"]) }
+    else { precondition(error.localizedDescription.contains("HTTP 403") && seen == ["/userinfo"]) }
+    http.invalidateAndCancel()
+}
+testPreflight(403,cancelled:false)
+testPreflight(200,cancelled:true)
+print("PASS: authorization failure and cancelled preflight do not create sessions")
