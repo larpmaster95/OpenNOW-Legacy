@@ -142,3 +142,23 @@ testStart(LaunchVariant(id:"9999",store:"STEAM"), handler: { _ in fatalError("un
     precondition(error.localizedDescription.contains("Invalid NVIDIA launch variant"))
 })
 print("PASS: session body, headers, launch variant validation, HTTP 500 diagnostics, no automatic POST retry, successful allocation fixture")
+
+// Reference wire fixtures: slot zero, both presence bits, mixed-endian envelope.
+let padEncoder = LegacyPadEncoder()
+var padFixture = LegacyPadState(); padFixture.buttons=0x1100; padFixture.lt=255; padFixture.rt=1; padFixture.lx = -32768; padFixture.ry=32767
+let padTime: UInt64 = 0x0102030405060708
+let wire = Array(padEncoder.packet(padFixture, partial:false,time:padTime))
+precondition(wire.count == 50 && Array(wire.prefix(12)) == [0x23,1,2,3,4,5,6,7,8,0x21,0,38])
+precondition(Array(wire[12..<28]) == [12,0,0,0,26,0,0,0,1,1,20,0,0,17,255,1])
+precondition(Array(wire[28..<36]) == [0,128,0,0,0,0,255,127])
+precondition(Array(wire.suffix(8)) == [8,7,6,5,4,3,2,1])
+let partialWire=Array(padEncoder.packet(padFixture,partial:true,time:padTime))
+precondition(partialWire.count == 54 && Array(partialWire[9..<16]) == [0x26,0,0,1,0x21,0,38])
+precondition(Array(padEncoder.packet(padFixture,partial:true,time:padTime))[12] == 2)
+precondition(padEncoder.handshake(Data([14,2,2,0])) && padEncoder.version == 2)
+precondition(padEncoder.packet(padFixture,partial:false,time:padTime).count == 38)
+precondition(padEncoder.handshake(Data([14,2,3,0])) && padEncoder.version == 3)
+precondition(Array(padEncoder.packet(LegacyPadState(),connected:false,partial:true,time:padTime))[12] == 1)
+precondition(Array(padEncoder.packet(LegacyPadState(),connected:false,partial:false,time:padTime))[20...21].allSatisfy{$0==0})
+precondition(!padEncoder.handshake(Data([1,2,3])) && LegacyPadState.axis(-2) == -32768 && LegacyPadState.axis(2) == 32767 && LegacyPadState.axis(.nan) == 0)
+print("PASS: gamepad wire framing, handshake, sequence, disconnect, axis saturation")

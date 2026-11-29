@@ -39,7 +39,7 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true); let game = shown[indexPath.row]
-        let alert = UIAlertController(title: game.title, message: String(game.description.prefix(350)) + "\n\nExperimental streaming preview; no gameplay input yet.", preferredStyle: .alert)
+        let alert = UIAlertController(title: game.title, message: String(game.description.prefix(350)) + "\n\nExperimental WebRTC streaming with on-screen gamepad.", preferredStyle: .alert)
         for variant in game.variants { alert.addAction(UIAlertAction(title: "Play • \(variant.store)", style: .default) { [weak self] _ in guard let self = self, let api = self.api, LegacyAccount.load()?.valid == true else { return }; self.navigationController?.pushViewController(StreamController(api: api, game: game, variant: variant), animated: true) }) }
         let saved = favorites.contains(game.id); alert.addAction(UIAlertAction(title: saved ? "Remove favorite" : "Add favorite", style: .default) { [weak self] _ in guard let self = self else { return }; if saved { self.favorites.remove(game.id) } else { self.favorites.insert(game.id) }; UserDefaults.standard.set(Array(self.favorites), forKey: "cloudFavorites"); self.update() }); alert.addAction(UIAlertAction(title: "Close", style: .cancel)); present(alert, animated: true)
     }

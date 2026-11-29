@@ -3,10 +3,17 @@ import AVFoundation
 import WebRTC
 import Starscream
 
-final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnectionDelegate {
+final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     private let api: CloudAPI, game: CloudTitle, variant: LaunchVariant
     private let profile = StreamVideoProfile(StreamPreset.choices[StreamPreset.selected])
     private let video = RTCMTLVideoView(frame: .zero), status = UILabel()
+    private let pad = TouchGamepad(frame: .zero), probe = VideoFrameProbe(), encoder = LegacyPadEncoder()
+    private var audioDevice: LegacyAudioDevice?, audioTrack: RTCAudioTrack?, audioStatus = "Waiting for audio", muted = false
+    private var padState = LegacyPadState(), partialPad = false, padTimer: Timer?, monitor: Timer?, lastFrameCount = 0, lastFrameTime = Date(), mediaStarted: Date?, lastPadRefresh = Date.distantPast
+    private var controlsVisible = true, showStats = false, inputPrimed = false
+    private var lastFrameArrival = Date()
+    private var reliable: RTCDataChannel? { channels.first { $0.label == "input_channel_v1" && $0.readyState == .open } }
+    private var partial: RTCDataChannel? { channels.first { $0.label == "input_channel_partially_reliable" && $0.readyState == .open } }
     private var socket: WebSocket?, factory: RTCPeerConnectionFactory?, peer: RTCPeerConnection?, track: RTCVideoTrack?
     private var allocation: CloudAllocation?, heartbeat: Timer?, closed = false, connected = false, answerSent = false, remoteReady = false
     private var pendingLocal = [RTCIceCandidate](), pendingRemote = [RTCIceCandidate](), channels = [RTCDataChannel]()
@@ -15,13 +22,21 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     init(api: CloudAPI, game: CloudTitle, variant: LaunchVariant) { self.api = api; self.game = game; self.variant = variant; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = .black; title = game.title
+        super.viewDidLoad(); view.backgroundColor = .black; title = game.title; navigationItem.largeTitleDisplayMode = .never; UIApplication.shared.isIdleTimerDisabled = true
         video.videoContentMode = .scaleAspectFit; video.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(video)
+        pad.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(pad); pad.isHidden = true
+        NSLayoutConstraint.activate([pad.leadingAnchor.constraint(equalTo: video.leadingAnchor),pad.trailingAnchor.constraint(equalTo: video.trailingAnchor),pad.topAnchor.constraint(equalTo: video.topAnchor),pad.bottomAnchor.constraint(equalTo: video.bottomAnchor)])
+        pad.onChange = { [weak self] state in guard let self=self else{return}; self.padState=state; self.sendPad(connected:self.controlsVisible) }
         status.text = "Requesting cloud session…"; status.textColor = .white; status.backgroundColor = UIColor(white: 0, alpha: 0.7); status.textAlignment = .center; status.numberOfLines = 0; status.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(status)
         NSLayoutConstraint.activate([video.leadingAnchor.constraint(equalTo: view.leadingAnchor),video.trailingAnchor.constraint(equalTo: view.trailingAnchor),video.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),video.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),status.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),status.leadingAnchor.constraint(equalTo: view.leadingAnchor),status.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end))
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        try? AVAudioSession.sharedInstance().setActive(true)
+        navigationItem.leftItemsSupplementBackButton = true
+        navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Controls", style: .plain, target: self, action: #selector(toggleControls)), UIBarButtonItem(title: "Audio", style: .plain, target: self, action: #selector(toggleAudio)), UIBarButtonItem(title: "Stats", style: .plain, target: self, action: #selector(toggleStats))]
+        NotificationCenter.default.addObserver(self, selector: #selector(releaseControls), name: UIApplication.willResignActiveNotification, object: nil)
+        padTimer = Timer.scheduledTimer(withTimeInterval: 1.0/30.0, repeats: true) { [weak self] _ in self?.tickPad() }
+        if let t=padTimer { RunLoop.main.add(t,forMode:.common) }
+        monitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkMedia() }
+        if let t=monitor { RunLoop.main.add(t,forMode:.common) }
         api.start(game, variant: variant, profile: profile) { result in
             if self.closed { if case .success(let value) = result { self.api.stop(value.id) { _ in } }; return }
             self.handle(result)
@@ -31,9 +46,9 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         guard !closed else { return }
         do {
             let value = try result.get(); allocation = value
-            if value.adsRequired { fail("This session requires provider advertisements. Ad playback is not supported in V0.3. Use the official client."); return }
+            if value.adsRequired { fail("This session requires provider advertisements. Ad playback is not supported in V0.4. Use the official client."); return }
             if let route = value.route, value.ready {
-                guard !route.requiresNativeTransport else { fail("This allocation requires NVST/RTSP; V0.3 supports WebRTC only."); return }
+                guard !route.requiresNativeTransport else { fail("This allocation requires NVST/RTSP; V0.4 supports WebRTC only."); return }
                 connect(value, route: route); return
             }
             guard [1,2,3].contains(value.status) else { fail("Provider ended the session (status \(value.status))."); return }
@@ -82,7 +97,10 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     }
     private func offer(_ sdp: String) {
         guard peer == nil, let allocation = allocation else { return }
-        RTCInitializeSSL(); let f = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCVideoDecoderFactoryH264()); factory = f
+        RTCInitializeSSL()
+        let device = LegacyAudioDevice { [weak self] message in DispatchQueue.main.async { guard let self=self,!self.closed else{return}; self.audioStatus=message } }; audioDevice=device
+        let f = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCVideoDecoderFactoryH264(), audioDevice: device); factory = f
+        encoder.version = NativeStreamSDP.parseInputProtocolVersion(from:sdp); partialPad = (NativeStreamSDP.parsePartiallyReliableGamepadMask(from:sdp) & 1) != 0
         let c = RTCConfiguration(); c.sdpSemantics = .unifiedPlan; c.bundlePolicy = .maxBundle; c.rtcpMuxPolicy = .require
         let entries = (allocation.data["iceServerConfiguration"] as? [String:Any])?["iceServers"] as? [[String:Any]] ?? []
         c.iceServers = entries.compactMap { e in let urls = e["urls"] as? [String] ?? (e["urls"] as? String).map{[$0]} ?? []; return urls.isEmpty ? nil : RTCIceServer(urlStrings: urls, username: e["username"] as? String, credential: e["credential"] as? String) }
@@ -91,7 +109,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         let reliable = RTCDataChannelConfiguration(); reliable.isOrdered = true
         let partial = RTCDataChannelConfiguration(); partial.isOrdered = false; partial.maxPacketLifeTime = Int32(NativeStreamSDP.parsePartialReliableThresholdMs(from: sdp))
         channels = [p.dataChannel(forLabel: "input_channel_v1", configuration: reliable), p.dataChannel(forLabel: "input_channel_partially_reliable", configuration: partial)].compactMap{$0}
-        let media = SessionConnectionPolicy.mediaEndpoint(session: allocation.data)
+        channels.forEach { $0.delegate = self }; let media = SessionConnectionPolicy.mediaEndpoint(session: allocation.data)
         let fixed = NativeStreamSDP.prepareRemoteOffer(sdp, serverIP: allocation.route?.allocationHost, mediaIP: media.ip, mediaPort: media.port)
         let processed = NativeStreamSDP.preferCodec(in: fixed, codec: .h264, preferTenBit: false)
         p.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: processed)) { [weak self] error in DispatchQueue.main.async {
@@ -104,25 +122,56 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
                 p.setLocalDescription(RTCSessionDescription(type: .answer, sdp: local)) { [weak self] error in DispatchQueue.main.async {
                     guard let self = self, !self.closed else { return }; if let error = error { self.fail(error.localizedDescription); return }
                     let nvst = NativeStreamSDP.buildNvstSDP(offerSDP: processed, localAnswerSDP: local, profile: self.profile, settings: AppSettings(), codec: .h264)
-                    self.sendPeer(["type":"answer","sdp":local,"nvstSdp":nvst]); self.answerSent = true; self.pendingLocal.forEach { self.sendCandidate($0) }; self.pendingLocal.removeAll(); self.status.text = "Waiting for cloud video…"
+                    self.sendPeer(["type":"answer","sdp":local,"nvstSdp":nvst]); self.answerSent = true; self.mediaStarted = Date(); self.pendingLocal.forEach { self.sendCandidate($0) }; self.pendingLocal.removeAll(); self.status.text = "Waiting for cloud video…"
                 }}
             }}
         }}
     }
     private func sendCandidate(_ c: RTCIceCandidate) { sendPeer(["candidate":c.sdp,"sdpMid":c.sdpMid ?? "","sdpMLineIndex":Int(c.sdpMLineIndex)]) }
-    private func attach(_ t: RTCVideoTrack?) { guard let t = t, !closed, track !== t else { return }; track?.remove(video); track = t; t.add(video) }
+    private func attach(_ t: RTCVideoTrack?) { guard let t = t, !closed, track !== t else { return }; track?.remove(video); track?.remove(probe); track = t; t.isEnabled = true; t.add(video); t.add(probe) }
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) { DispatchQueue.main.async { [weak self] in self?.attach(stream.videoTracks.first) } }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) { DispatchQueue.main.async { [weak self] in self?.attach(stream.videoTracks.first); self?.attachMedia(stream.audioTracks.first) } }
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) { DispatchQueue.main.async { [weak self] in guard let self = self, !self.closed else { return }; if newState == .connected || newState == .completed { self.connected = true; self.status.text = "Media connected • input not supported in V0.3" } else if newState == .failed { self.fail("ICE media connection failed.") } } }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) { DispatchQueue.main.async { [weak self] in guard let self = self, !self.closed else { return }; if newState == .connected || newState == .completed { self.connected = true; self.status.text = "ICE connected • waiting for decoded video…" } else if newState == .failed { self.fail("ICE media connection failed.") } } }
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) { DispatchQueue.main.async { [weak self] in guard let self = self, !self.closed else { return }; if self.answerSent { self.sendCandidate(candidate) } else { self.pendingLocal.append(candidate) } } }
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) { DispatchQueue.main.async { [weak self] in guard let self = self, !self.closed else { return }; self.channels.append(dataChannel) } }
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd receiver: RTCRtpReceiver, streams: [RTCMediaStream]) { DispatchQueue.main.async { [weak self] in self?.attach(receiver.track as? RTCVideoTrack) } }
-    private func fail(_ message: String) { guard !closed else { return }; status.text = message; cleanup() }
-    private func cleanup() { guard !closed else { return }; closed = true; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); peer?.close(); channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } }; try? AVAudioSession.sharedInstance().setActive(false) }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) { DispatchQueue.main.async { [weak self] in guard let self = self, !self.closed else { return }; self.channels.append(dataChannel); dataChannel.delegate = self; self.primeInput() } }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd receiver: RTCRtpReceiver, streams: [RTCMediaStream]) { DispatchQueue.main.async { [weak self] in self?.attachMedia(receiver.track) } }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) { DispatchQueue.main.async { [weak self] in self?.attachMedia(transceiver.receiver.track) } }
+    private func attachMedia(_ track: RTCMediaStreamTrack?) {
+        guard !closed else{return}; if let v=track as? RTCVideoTrack { attach(v) }; if let a=track as? RTCAudioTrack { audioTrack=a; a.isEnabled = !muted }
+    }
+    private func sendInput(_ data:Data, on channel:RTCDataChannel?) -> Bool { guard !closed, let c=channel,c.readyState == .open,c.bufferedAmount < 4096 else{return false}; return c.sendData(RTCDataBuffer(data:data,isBinary:true)) }
+    private func primeInput() { guard reliable != nil,!inputPrimed else{return}; inputPrimed=sendInput(encoder.heartbeat(),on:reliable); sendPad(connected:controlsVisible) }
+    private func sendPad(connected:Bool=true) {
+        guard inputPrimed,!closed else{return}
+        let c = partialPad ? partial : reliable
+        guard c != nil else{return}; _=sendInput(encoder.packet(connected ? padState : LegacyPadState(),connected:connected,partial:partialPad),on:c)
+    }
+    private func tickPad() {
+        guard !closed else{return}; primeInput(); guard inputPrimed else{return}
+        let now=Date(); if now.timeIntervalSince(lastPadRefresh)>=1 { _=sendInput(encoder.heartbeat(),on:reliable); lastPadRefresh=now }
+        // State snapshots refresh held buttons and repair lost partial packets, including releases.
+        sendPad(connected:controlsVisible)
+    }
+    func dataChannelDidChangeState(_ dataChannel:RTCDataChannel) { DispatchQueue.main.async { [weak self] in guard let self=self,!self.closed else{return}; if dataChannel.label == "input_channel_v1",dataChannel.readyState != .open { self.inputPrimed=false; self.pad.reset() }; self.primeInput() } }
+    func dataChannel(_ dataChannel:RTCDataChannel,didReceiveMessageWith buffer:RTCDataBuffer) { DispatchQueue.main.async { [weak self] in guard let self=self,!self.closed,buffer.isBinary,dataChannel.label == "input_channel_v1" else{return}; if self.encoder.handshake(buffer.data) { self.inputPrimed=false; self.primeInput() } } }
+    @objc private func releaseControls() { pad.reset(); padState=LegacyPadState(); sendPad(connected:controlsVisible) }
+    @objc private func toggleControls() { controlsVisible.toggle(); releaseControls(); sendPad(connected:controlsVisible); pad.isHidden = !controlsVisible || probe.snapshot().0 == 0 }
+    @objc private func toggleAudio() { muted.toggle(); audioTrack?.isEnabled = !muted; navigationItem.rightBarButtonItems?[2].title = muted ? "Muted" : "Audio" }
+    @objc private func toggleStats() { showStats.toggle(); checkMedia() }
+    private func checkMedia() {
+        guard !closed else{return}; let (count,w,h)=probe.snapshot(); let now=Date(); let interval=max(0.01,now.timeIntervalSince(lastFrameTime)); let fps=Double(max(0,count-lastFrameCount))/interval
+        if count != lastFrameCount { lastFrameArrival=now }; if interval>=0.8 { lastFrameCount=count; lastFrameTime=now }
+        guard mediaStarted != nil else{return}
+        let inputReady = inputPrimed && (!partialPad || partial != nil)
+        if count>0 { pad.isHidden = !controlsVisible; status.isHidden = !showStats && inputReady && now.timeIntervalSince(lastFrameArrival)<5; status.text = "Decoded \(w)×\(h) • ~\(Int(fps.rounded())) FPS • input \(inputReady ? "ready" : "waiting")\n\(muted ? "Muted" : audioStatus)"; if now.timeIntervalSince(lastFrameArrival)>=5 { status.text = (status.text ?? "") + "\nNo new video frames for 5s" } }
+        else { status.isHidden=false; status.text = "\(connected ? "ICE connected" : "Negotiating ICE") • no decoded frames\nVideo track: \(track == nil ? "waiting" : "received") • Audio track: \(audioTrack == nil ? "waiting" : "received")\n\(audioStatus)"; if now.timeIntervalSince(mediaStarted ?? now)>60 { status.text = (status.text ?? "") + "\nNo video after 60s. End and try Balanced." } }
+    }
+    private func fail(_ message: String) { guard !closed else { return }; status.isHidden = false; status.text = message; cleanup() }
+    private func cleanup() { guard !closed else { return }; releaseControls(); sendPad(connected:false); closed = true; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
     @objc private func end() { cleanup(); navigationController?.popViewController(animated: true) }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); if isMovingFromParent { cleanup() } }
 }
