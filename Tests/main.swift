@@ -97,3 +97,48 @@ testCatalog({ _ in calls += 1; return (403, [:]) }, check: { result, _ in
     precondition(calls == 1)
 })
 print("PASS: upstream headers, server-info HTTP 400 recovery, public catalog fallback without credentials, numeric IDs and 403 handling")
+
+let sessionGame = try CloudPage.parse(catalogFixture).games[0]
+let sessionVariant = sessionGame.variants[0]
+let profile = StreamVideoProfile(StreamPreset.choices[1])
+let sessionBody = CloudSessionWire.body(sessionGame, variant: sessionVariant, profile: profile, device:"device")["sessionRequestData"] as! [String:Any]
+precondition(sessionBody["appId"] as? String == "1234")
+precondition(sessionBody["clientPlatformName"] as? String == "windows")
+precondition(sessionBody["userAge"] == nil && sessionBody["accountLinked"] == nil)
+precondition(sessionBody["remoteControllersBitmap"] as? Int == 0)
+let metadata = Dictionary(uniqueKeysWithValues: (sessionBody["metaData"] as! [[String:String]]).map { ($0["key"]!, $0["value"]!) })
+precondition(metadata["GSStreamerType"] == "WebRTC" && metadata["clientPhysicalResolution"] == "{\"horizontalPixels\":1280,\"verticalPixels\":720}")
+precondition(metadata["OpenNOWStreamSettingsSignature"]?.contains("transport=webrtc") == true)
+func testStart(_ variant: LaunchVariant, handler: @escaping (URLRequest) -> (Int, [String:Any]), check: (Result<CloudAllocation,Error>) -> Void) {
+    CatalogStub.handler = handler
+    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
+    let session = URLSession(configuration: config)
+    let api = CloudAPI(LegacyTokens(accessToken:"access-fixture", idToken:"id-fixture", expiresAt:Date().addingTimeInterval(100)), device:"device", http:session)
+    var output: Result<CloudAllocation,Error>?
+    api.start(sessionGame, variant: variant, profile: profile) { output = $0 }
+    let deadline = Date().addingTimeInterval(5)
+    while output == nil && Date() < deadline { _ = RunLoop.current.run(mode:.default, before:Date().addingTimeInterval(0.02)) }
+    guard let result = output else { fatalError("start callback timed out") }
+    check(result); session.invalidateAndCancel()
+}
+calls = 0
+testStart(sessionVariant, handler: { request in
+    calls += 1
+    precondition(request.httpMethod == "POST" && request.url!.path == "/v2/session")
+    precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "NVIDIA-CLASSIC")
+    precondition(request.value(forHTTPHeaderField:"nv-device-os") == "WINDOWS")
+    precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
+    precondition(request.value(forHTTPHeaderField:"nv-browser-type") == "CHROME")
+    return (500,["requestStatus":["statusCode":42,"statusDescription":"Invalid resolution private-token"],"secret":"not for logs"])
+}, check: { result in
+    guard case .failure(let error) = result else { fatalError("500 accepted") }
+    let message = error.localizedDescription
+    precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
+    precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
+})
+testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
+testStart(LaunchVariant(id:"9999",store:"STEAM"), handler: { _ in fatalError("unknown launch variant sent") }, check: { result in
+    guard case .failure(let error) = result else { fatalError("unknown variant accepted") }
+    precondition(error.localizedDescription.contains("Invalid NVIDIA launch variant"))
+})
+print("PASS: session body, headers, launch variant validation, HTTP 500 diagnostics, no automatic POST retry, successful allocation fixture")

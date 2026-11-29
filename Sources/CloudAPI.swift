@@ -47,7 +47,7 @@ struct CloudAllocation {
     var route: SessionConnectionPolicy.Route? { SessionConnectionPolicy.resolve(session: data, fallbackHost: nil) }
     var ready: Bool { [2,3].contains(status) && route != nil && !adsRequired }
     static func parse(_ json: [String: Any]) throws -> CloudAllocation {
-        guard let request = json["requestStatus"] as? [String: Any], SessionConnectionPolicy.integer(request["statusCode"]) == 1, let session = json["session"] as? [String: Any], let id = session["sessionId"] as? String, !id.isEmpty, id.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0) }), let status = SessionConnectionPolicy.integer(session["status"]) else { throw CloudFailure(message: "NVIDIA did not authorize the session. Check your account, membership or region.") }
+        guard let request = json["requestStatus"] as? [String: Any], SessionConnectionPolicy.integer(request["statusCode"]) == 1, let session = json["session"] as? [String: Any], let id = session["sessionId"] as? String, !id.isEmpty, id.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0) }), let status = SessionConnectionPolicy.integer(session["status"]) else { throw CloudFailure(message: "NVIDIA did not authorize the session. Check your account, membership or region." + CloudSessionDiagnostics.details(json)) }
         return CloudAllocation(id: id, status: status, data: session)
     }
 }
@@ -64,7 +64,7 @@ enum CloudCatalogWire {
     static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
         switch endpoint {
         case .publicInfo, .publicCatalog:
-            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.3.1 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.3.2 (iOS)"]
         case .serverInfo, .authenticated:
             var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
             if endpoint == .authenticated {
@@ -78,7 +78,7 @@ enum CloudCatalogWire {
             }
             return headers
         case .session:
-            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"IOS", "nv-device-type":"MOBILE", "nv-device-make":"APPLE", "x-device-id":device, "User-Agent":"OpenNOWLegacy/0.3 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"NVIDIA-CLASSIC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "nv-device-make":"APPLE", "nv-device-model":"iOS", "nv-browser-type":"CHROME", "x-device-id":device, "User-Agent":upstreamAgent]
         }
     }
     static func canUsePublicCatalog(_ error: Error) -> Bool {
@@ -101,6 +101,35 @@ enum CloudCatalogWire {
     }
     """
 }
+// Only expose bounded numeric provider codes and coarse error categories, never raw response text.
+enum CloudSessionDiagnostics {
+    static func details(_ data: Data?) -> String {
+        guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any] else { return "\nProvider returned no structured error." }
+        return details(json)
+    }
+    static func details(_ json: [String:Any]) -> String {
+        let status = json["requestStatus"] as? [String:Any] ?? [:]
+        let error = json["error"] as? [String:Any] ?? [:]
+        var fields = [String]()
+        for (label, value) in [("Provider status", status["statusCode"]), ("Provider error", status["errorCode"] ?? error["code"] ?? json["errorCode"])] {
+            if let code = SessionConnectionPolicy.integer(value), (-999999999...999999999).contains(code) { fields.append("\(label): \(code)") }
+        }
+        let text = [status["statusDescription"], error["message"], json["message"], json["error"]].compactMap { $0 as? String }.joined(separator: " ").lowercased()
+        let categories = [("age", "Age or account eligibility"), ("parental", "Parental controls"), ("membership", "Membership"), ("entitlement", "Entitlement"), ("region", "Region"), ("capacity", "Capacity"), ("resolution", "Resolution"), ("app id", "Launch ID"), ("appid", "Launch ID"), ("session limit", "Session limit"), ("token", "Authentication"), ("invalid", "Invalid request")]
+        if let category = categories.first(where: { text.contains($0.0) }) { fields.append("Provider category: " + category.1) }
+        return "\n" + (fields.isEmpty ? "No recognized provider error code." : fields.joined(separator: " • "))
+    }
+}
+enum CloudSessionWire {
+    static func body(_ game: CloudTitle, variant: LaunchVariant, profile: StreamVideoProfile, device: String) -> [String:Any] {
+        // Match upstream WebRTC-compatible PC allocation protocol. Do not fabricate age,
+        // ownership, linked accounts, connected controllers or ad completion.
+        let signature = "opennow-ios-stream-v2;res=\(profile.width)x\(profile.height);fps=\(profile.fps);bitrate=\(profile.maxBitrateKbps / 1000);codec=H264;transport=webrtc;color=8bit420;hdr=0;l4s=0;keyboard=en-US;language=en-US"
+        let meta = [["key":"SubSessionId","value":UUID().uuidString], ["key":"wssignaling","value":"1"], ["key":"GSStreamerType","value":"WebRTC"], ["key":"networkType","value":"Unknown"], ["key":"ClientImeSupport","value":"0"], ["key":"preferredLauncher","value":variant.store], ["key":"clientPhysicalResolution","value":"{\"horizontalPixels\":\(profile.width),\"verticalPixels\":\(profile.height)}"], ["key":"OpenNOWStreamSettingsSignature","value":signature], ["key":"surroundAudioInfo","value":"2"]]
+        let data: [String:Any] = ["appId":variant.id,"internalTitle":game.title,"availableSupportedControllers":[Int](),"networkTestSessionId":NSNull(),"parentSessionId":NSNull(),"clientIdentification":"GFN-PC","deviceHashId":device,"clientVersion":"30.0","sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"windows","clientRequestMonitorSettings":[["monitorId":0,"positionX":0,"positionY":0,"widthInPixels":profile.width,"heightInPixels":profile.height,"framesPerSecond":profile.fps,"sdrHdrMode":0,"displayData":NSNull(),"hdr10PlusGamingData":NSNull(),"dpi":100]],"useOps":true,"audioMode":2,"metaData":meta,"sdrHdrMode":0,"clientDisplayHdrCapabilities":NSNull(),"surroundAudioInfo":0,"remoteControllersBitmap":0,"clientTimezoneOffset":TimeZone.current.secondsFromGMT()*1000,"enhancedStreamMode":1,"appLaunchMode":2,"secureRTSPSupported":false,"partnerCustomData":"","enablePersistingInGameSettings":false,"requestedStreamingFeatures":["reflex":false,"bitDepth":0,"trueHdr":false,"enabledL4S":false,"supportedHidDevices":0,"profile":0,"fallbackToLogicalResolution":false,"chromaFormat":0,"prefilterMode":0,"prefilterSharpness":0,"prefilterNoiseReduction":0,"hudStreamingMode":0]]
+        return ["sessionRequestData":data]
+    }
+}
 final class CloudAPI {
     private let token: String
     private let http: URLSession
@@ -111,14 +140,21 @@ final class CloudAPI {
     init(_ tokens: LegacyTokens, device: String, http: URLSession = URLSession(configuration: .ephemeral)) { token = tokens.idToken ?? tokens.accessToken; self.device = device; self.http = http }
     private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, endpoint: CloudCatalogWire.Endpoint = .session, done: @escaping (Result<[String: Any], Error>) -> Void) {
         var req = URLRequest(url: url, timeoutInterval: 30); req.httpMethod = method
-        let headers = CloudCatalogWire.headers(endpoint, token: token, client: client, device: device)
+        var headers = CloudCatalogWire.headers(endpoint, token: token, client: client, device: device)
+        if endpoint == .session && method == "POST" {
+            headers["Origin"] = "https://play.geforcenow.com"
+            headers["Referer"] = "https://play.geforcenow.com/"
+        }
         let stage = "\(method) \(url.host ?? "NVIDIA")\(url.path)"
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         if let body = body { do { req.httpBody = try JSONSerialization.data(withJSONObject: body) } catch { done(.failure(error)); return } }
         http.dataTask(with: req) { data, response, error in
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
-                guard (200...299).contains(response.statusCode) else { throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).", status: response.statusCode) }
+                guard (200...299).contains(response.statusCode) else {
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) : ""
+                    throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
+                }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
                 guard let data = data, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudFailure(message: "\(stage): malformed service response.") }; return json
             }; DispatchQueue.main.async { done(result) }
@@ -181,10 +217,17 @@ final class CloudAPI {
         }
     }
     func start(_ game: CloudTitle, variant: LaunchVariant, profile: StreamVideoProfile, done: @escaping (Result<CloudAllocation, Error>) -> Void) {
-        // Do not fabricate age, entitlement, ownership or advertising completion.
-        let meta = [["key":"SubSessionId","value":UUID().uuidString],["key":"wssignaling","value":"1"],["key":"GSStreamerType","value":"WebRTC"],["key":"preferredLauncher","value":variant.store],["key":"surroundAudioInfo","value":"2"]]
-        let data: [String:Any] = ["appId":variant.id,"internalTitle":game.title,"availableSupportedControllers":[2],"networkTestSessionId":NSNull(),"parentSessionId":NSNull(),"clientIdentification":"GFN-PC","deviceHashId":device,"clientVersion":"30.0","sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"ios","clientRequestMonitorSettings":[["monitorId":0,"positionX":0,"positionY":0,"widthInPixels":profile.width,"heightInPixels":profile.height,"framesPerSecond":profile.fps,"sdrHdrMode":0,"displayData":NSNull(),"hdr10PlusGamingData":NSNull(),"dpi":100]],"useOps":true,"audioMode":2,"metaData":meta,"sdrHdrMode":0,"clientDisplayHdrCapabilities":NSNull(),"surroundAudioInfo":0,"remoteControllersBitmap":0,"clientTimezoneOffset":TimeZone.current.secondsFromGMT()*1000,"enhancedStreamMode":1,"appLaunchMode":2,"secureRTSPSupported":false,"partnerCustomData":"","enablePersistingInGameSettings":false,"requestedStreamingFeatures":["reflex":false,"bitDepth":0,"trueHdr":false,"enabledL4S":false,"supportedHidDevices":0,"profile":0,"fallbackToLogicalResolution":false,"chromaFormat":0,"prefilterMode":0,"prefilterSharpness":0,"prefilterNoiseReduction":0,"hudStreamingMode":0]]
-        call(URL(string: base + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: ["sessionRequestData":data]) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) }
+        guard let id = Int(variant.id), id > 0, game.variants.contains(variant) else {
+            done(.failure(CloudFailure(message: "Invalid NVIDIA launch variant. Refresh the catalog and select the game again."))); return
+        }
+        let payload = CloudSessionWire.body(game, variant: variant, profile: profile, device: device)
+        // A failed allocation is not retried automatically: NVIDIA may have created a session.
+        call(URL(string: base + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: payload) { result in
+            done(result.flatMap { json in Result { try CloudAllocation.parse(json) } }.mapError { error in
+                let status = (error as? CloudFailure)?.status
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS", status: status)
+            })
+        }
     }
     func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) { call(URL(string: base + "/v2/session/" + id)!) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) } }
     func stop(_ id: String, done: @escaping (Result<[String: Any], Error>) -> Void) { call(URL(string: base + "/v2/session/" + id)!, method: "DELETE", done: done) }
