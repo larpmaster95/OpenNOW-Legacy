@@ -1,3 +1,7 @@
+# OpenNOW Legacy 0.6.2 — Auth expiry and WebRTC signaling parity
+
+Use this complete source archive (including Frameworks and .github), replacing the previous version's tracked project files. Run `iOS legacy build` and download `OpenNOWLegacy-v0.6.2-unsigned`; sign using your normal supported workflow. See README-0.6.2.md for details.
+
 # OpenNOW Legacy 0.6.1 — Account request correctness
 
 See README-0.6.1.md for current changes and limitations.

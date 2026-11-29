@@ -4,7 +4,7 @@ import SafariServices
 
 // Tokens remain in the device-only Keychain, never in UserDefaults or logs.
 enum LegacyAccount {
-    static let auth = AuthCoordinator(load: { LegacyAccount.load() }, save: { try LegacyAccount.save($0) })
+    static let auth = AuthCoordinator(load: { LegacyAccount.load() }, save: { try LegacyAccount.save($0) }, invalidate: { try LegacyAccount.removeStored() })
     private static var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "org.opennowlegacy.client", kSecAttrAccount as String: "nvidia"] }
     static func load() -> LegacyTokens? {
         var request = query; request[kSecReturnData as String] = true; request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -23,7 +23,10 @@ enum LegacyAccount {
         throw LoginError.storage
     }
     static func clear() throws {
-        auth.cancel(); ProtocolTrace.shared.clear()
+        auth.cancel(); try removeStored()
+    }
+    static func removeStored() throws {
+        ProtocolTrace.shared.clear()
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginError.storage }
     }

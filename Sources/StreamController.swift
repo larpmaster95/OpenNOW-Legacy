@@ -89,7 +89,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
             guard let self = self, !self.closed else { return }
             switch event {
             case .connected:
-                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.6.1","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
+                self.send(SessionConnectionPolicy.peerInfo(ack:self.nextAck(), peerID:self.peerID, peerName:self.peerName, width:self.profile.width, height:self.profile.height, appVersion:"0.6.2"))
                 self.heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.send(["hb":1]) }
             case .text(let text): self.receive(text)
             case .binary(let data): if let text = String(data: data, encoding: .utf8) { self.receive(text) }
@@ -101,9 +101,9 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private func receive(_ text: String) {
         guard let data = text.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any] else { return }
         if let info = obj["peer_info"] as? [String:Any], info["name"] as? String == peerName { peerID = SessionConnectionPolicy.integer(info["id"]) ?? peerID }
-        if let ack = SessionConnectionPolicy.integer(obj["ackid"]) { send(["ack":ack]) }
+        if let ack = SessionConnectionPolicy.integer(obj["ackid"]), SessionConnectionPolicy.integer((obj["peer_info"] as? [String:Any])?["id"]) != peerID { send(["ack":ack]) }
         if obj["error"] != nil && !(obj["error"] is NSNull) { fail("Server rejected signaling."); return }
-        if obj["hb"] != nil { send(["hb":1]); return }
+        if let hb = SessionConnectionPolicy.integer(obj["hb"]), hb != 0 { send(["hb":1]); return }
         guard let msg = obj["peer_msg"] as? [String:Any], let raw = msg["msg"] as? String, let d = raw.data(using: .utf8), let payload = (try? JSONSerialization.jsonObject(with: d)) as? [String:Any] else { return }
         remoteID = SessionConnectionPolicy.integer(msg["from"]) ?? remoteID
         if payload["type"] as? String == "offer", let sdp = payload["sdp"] as? String { offer(sdp) }
@@ -125,7 +125,8 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         guard let p = f.peerConnection(with: c, constraints: constraints, delegate: self) else { fail("Unable to create WebRTC peer."); return }; peer = p
         let reliable = RTCDataChannelConfiguration(); reliable.isOrdered = true
         let partial = RTCDataChannelConfiguration(); partial.isOrdered = false; partial.maxPacketLifeTime = Int32(NativeStreamSDP.parsePartialReliableThresholdMs(from: sdp))
-        channels = [p.dataChannel(forLabel: "input_channel_v1", configuration: reliable), p.dataChannel(forLabel: "input_channel_partially_reliable", configuration: partial)].compactMap{$0}
+        let stats = RTCDataChannelConfiguration(); stats.isOrdered = false; stats.maxRetransmits = 0
+        channels = [p.dataChannel(forLabel: "stats_channel", configuration: stats), p.dataChannel(forLabel: "input_channel_v1", configuration: reliable), p.dataChannel(forLabel: "input_channel_partially_reliable", configuration: partial)].compactMap{$0}
         channels.forEach { $0.delegate = self }; let media = SessionConnectionPolicy.mediaEndpoint(session: allocation.data)
         let fixed = NativeStreamSDP.prepareRemoteOffer(sdp, serverIP: allocation.route?.allocationHost, mediaIP: media.ip, mediaPort: media.port)
         let processed = NativeStreamSDP.preferCodec(in: fixed, codec: .h264, preferTenBit: false)

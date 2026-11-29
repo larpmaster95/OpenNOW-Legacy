@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.6.1)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
+    precondition(message.contains("native iOS / WebRTC (0.6.2)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -479,3 +479,56 @@ do {
     http.invalidateAndCancel()
 }
 print("PASS: GraphQL HTTP 200 authorization refusal stops launch")
+
+// Local fixtures only: no provider requests, no credentials from real accounts.
+func expiryFixture(_ epoch: Int) -> String {
+    let data = Data("{\"exp\":\(epoch)}".utf8).base64EncodedString().replacingOccurrences(of:"=",with:"").replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_")
+    return "fixture.\(data).fixture"
+}
+let earlyID = LegacyTokens(accessToken:"opaque",idToken:expiryFixture(1200),expiresAt:now.addingTimeInterval(3600),refreshToken:"fixture-refresh")
+precondition(AuthLifecycle.effectiveExpiry(earlyID) == Date(timeIntervalSince1970:1200))
+precondition(AuthLifecycle.needsRefresh(earlyID,now:now))
+precondition(!AuthLifecycle.needsRefresh(LegacyTokens(accessToken:"opaque",idToken:nil,expiresAt:now.addingTimeInterval(601)),now:now))
+precondition(AuthLifecycle.needsRefresh(LegacyTokens(accessToken:"opaque",idToken:nil,expiresAt:now.addingTimeInterval(600)),now:now))
+do { _ = try AuthLifecycle.merge(["access_token":"new", "expires_in":3600],previous:earlyID,now:Date(timeIntervalSince1970:1201)); fatalError("expired ID reused") } catch LoginError.expired {}
+let clientFixture = try AuthLifecycle.merge(["access_token":"new", "expires_in":3600,"client_token":expiryFixture(1100)],previous:expiring,now:now)
+precondition(AuthLifecycle.clientSummary(clientFixture,now:now) == "provider supplied; expires within 5 minutes")
+precondition(!AuthLifecycle.clientSummary(clientFixture,now:now).contains(expiryFixture(1100)))
+let noClientLifetime = try AuthLifecycle.merge(["access_token":"new", "expires_in":3600,"client_token":"opaque-fixture"],previous:expiring,now:now)
+precondition(noClientLifetime.clientTokenExpiresAt == nil)
+let clockResponse = HTTPURLResponse(url:URL(string:"https://login.nvidia.com/token")!,statusCode:200,httpVersion:nil,headerFields:["Date":"Thu, 01 Jan 1970 00:16:40 GMT"])!
+try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(300))
+do { try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(301)); fatalError("clock skew accepted") } catch LoginError.clockSkew(let seconds) { precondition(seconds == 301) }
+do { try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(-301)); fatalError("negative clock skew accepted") } catch LoginError.clockSkew(let seconds) { precondition(seconds == -301) }
+print("PASS: independent ID expiry, ten-minute renewal window, provider-issued client credential metadata, clock skew boundaries")
+
+func renewalScenario(_ status:Int, _ body:[String:Any], expiresIn:TimeInterval, expectedSuccess:Bool, expectedRevocation:Bool, expectedBackoff:Bool) {
+    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
+    let http = URLSession(configuration:config)
+    var stored:LegacyTokens? = LegacyTokens(accessToken:"original",idToken:nil,expiresAt:Date().addingTimeInterval(expiresIn),refreshToken:"test-refresh")
+    var calls = 0, invalidated = false
+    let coordinator = AuthCoordinator(load:{stored},save:{stored=$0},invalidate:{stored=nil;invalidated=true},http:http)
+    CatalogStub.handler = { _ in calls += 1; return (status,body) }
+    var result:Result<LegacyTokens,Error>?
+    coordinator.fresh { result = $0 }
+    let deadline = Date().addingTimeInterval(5)
+    while result == nil && Date() < deadline { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+    guard let final = result else { fatalError("renewal callback timed out") }
+    precondition(((try? final.get()) != nil) == expectedSuccess && invalidated == expectedRevocation && calls == 1)
+    if expectedBackoff {
+        var second:Result<LegacyTokens,Error>?
+        coordinator.fresh { second=$0 }; precondition((try? second?.get())?.accessToken == "original" && calls == 1)
+    }
+    http.invalidateAndCancel()
+}
+renewalScenario(503,[:],expiresIn:120,expectedSuccess:true,expectedRevocation:false,expectedBackoff:true)
+renewalScenario(503,[:],expiresIn:-1,expectedSuccess:false,expectedRevocation:false,expectedBackoff:false)
+renewalScenario(403,[:],expiresIn:120,expectedSuccess:false,expectedRevocation:false,expectedBackoff:false)
+renewalScenario(400,["error":"invalid_grant"],expiresIn:120,expectedSuccess:false,expectedRevocation:true,expectedBackoff:false)
+print("PASS: transient refresh backoff, expired credential refusal, HTTP 403 refusal, provider revocation invalidation")
+let modernURL = SessionConnectionPolicy.signInURL(base:"wss://example.org/nvst/",peerName:"local",sessionID:"test-seat")!
+let modernQuery = URLComponents(url:modernURL,resolvingAgainstBaseURL:false)?.queryItems ?? []
+precondition(modernQuery.contains(URLQueryItem(name:"version",value:"3.0")))
+let modernPeer = SessionConnectionPolicy.peerInfo(ack:1,peerID:0,peerName:"local",width:1280,height:720,appVersion:"0.6.2")["peer_info"] as! [String:Any]
+precondition(modernPeer["peer_role"] as? Int == 1 && modernPeer["version"] as? Int == 3 && modernPeer["signalingVersion"] as? String == "3.0" && modernPeer["browser"] as? String == "OpenNOW Legacy")
+print("PASS: upstream signaling v3 URL and peer message schema")

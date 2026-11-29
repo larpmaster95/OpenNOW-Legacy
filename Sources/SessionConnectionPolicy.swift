@@ -96,6 +96,10 @@ enum SessionConnectionPolicy {
                      requiresNativeTransport: native)
     }
 
+    // Current upstream signaling schema; preserve the actual app identity.
+    static func peerInfo(ack: Int, peerID: Int, peerName: String, width: Int, height: Int, appVersion: String) -> [String:Any] {
+        ["ackid":ack, "peer_info":["browser":"OpenNOW Legacy", "browserVersion":appVersion, "connected":true, "id":peerID, "name":peerName, "peer_role":1, "resolution":"\(width)x\(height)", "version":3, "signalingVersion":"3.0"]]
+    }
     static func signInURL(base: String, peerName: String, sessionID: String) -> URL? {
         guard var components = URLComponents(string: base),
               ["wss", "https"].contains(components.scheme?.lowercased() ?? ""),
@@ -107,7 +111,7 @@ enum SessionConnectionPolicy {
             .split(separator: "/").map(String.init).joined(separator: "/")
         components.path = "/" + basePath + (basePath.isEmpty ? "" : "/") + "sign_in"
         components.queryItems = [
-            URLQueryItem(name: "peer_id", value: peerName), URLQueryItem(name: "version", value: "2"),
+            URLQueryItem(name: "peer_id", value: peerName), URLQueryItem(name: "version", value: "3.0"),
             URLQueryItem(name: "peer_role", value: "1"), URLQueryItem(name: "pairing_id", value: sessionID)
         ]
         return components.url

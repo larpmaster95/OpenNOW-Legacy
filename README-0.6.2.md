@@ -1,0 +1,12 @@
+# 0.6.2: authentication lifetime and signaling corrections
+
+References: supplied OpenNOW architecture/authentication/protocol documentation; uploaded desktop source `native/opennow-core/src/gfn.rs` (refresh handling and clock skew); `native/opennow-streamer/crates/opennow-streamer-core/src/webrtc/signaling.rs`; `native/opennow-streamer/crates/opennow-streamer-transport/src/webrtc/input.rs`.
+
+- The local renewal deadline considers both access-token and ID-token expiration, rather than just the original access-token lifetime. JWT expiry is only a local scheduling hint and never grants rights or verifies a token signature. Renew within ten minutes. Do not continue with an expired ID token after a refresh response.
+- Check server HTTP Date on device sign-in and renewal; report clock skew over five minutes before showing the sign-in code or accepting tokens. Missing/unparseable Date is not treated as a failure. No device clock change is attempted.
+- Handle temporary renewal failures using only an unexpired existing credential, with a 30-second retry delay. Explicit invalid_grant/invalid_token/token_revoked clears the saved credential. HTTP 403 is not treated as a transient error. The existing Keychain remains device-only.
+- Retain an optional client_token only when issued in an existing OAuth response. Show presence and expiry hint (if supplied as a JWT claim) without logging secrets. No additional client-token exchange endpoint or grant has been enabled; approved client configuration is needed before implementing that route. Existing provider, account age, device identity and authorization checks are unchanged.
+- Update signaling to version 3.0 and peer_role/version/signalingVersion fields, preserve actual app identity, add the documented unordered stats data channel (zero retransmits). Do not claim statistics packets are sent; this is channel creation only. Keep existing media/input implementations.
+- Existing session recovery and provider selection are not added in this release. These are separate tasks, not verified causes of the current rejection.
+
+Validation: Linux Swift regression tests (23 reported groups, including LAN endpoint tests), all Swift source syntax parsed. Apple SDK compilation and live provider authorization/streaming not tested. No live credentials or server calls used in tests. The session POST protocol is unchanged except the actual application version label. The 0x8A91000C rejection is not confirmed resolved. The signaling changes occur only after successful session allocation.

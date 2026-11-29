@@ -10,7 +10,10 @@ struct LegacyTokens: Codable {
     let expiresAt: Date
     var grantedScope: String? = nil
     var refreshToken: String? = nil
-    var valid: Bool { expiresAt > Date() }
+    // Optional credential issued by the provider, never synthesized. Retained only in Keychain.
+    var clientToken: String? = nil
+    var clientTokenExpiresAt: Date? = nil
+    var valid: Bool { AuthLifecycle.effectiveExpiry(self) > Date() }
 }
 struct LoginPrompt {
     let code: String
@@ -20,13 +23,15 @@ struct LoginPrompt {
     let interval: TimeInterval
 }
 enum LoginError: LocalizedError {
-    case malformed, expired, denied, http(Int), storage
+    case malformed, expired, denied, revoked, clockSkew(Int), http(Int), storage
     var errorDescription: String? {
         switch self {
         case .malformed: return "NVIDIA returned an unexpected response."
         case .expired: return "Sign-in expired. Start a new code."
         case .denied: return "NVIDIA declined the sign-in."
         case .http(let status): return "NVIDIA sign-in HTTP error \(status)."
+        case .revoked: return "NVIDIA rejected the saved authorization. Sign in again."
+        case .clockSkew(let seconds): return "Device clock is \(Int(ceil(abs(Double(seconds)) / 60))) minutes \(seconds > 0 ? "ahead of" : "behind") NVIDIA. Enable automatic date and time, then sign in again."
         case .storage: return "Unable to save the session securely."
         }
     }
@@ -54,8 +59,10 @@ enum DeviceAuthWire {
     static func poll(_ json: [String: Any], status: Int, now: Date = Date()) throws -> PollResult {
         if (200..<300).contains(status) {
             guard let token = json["access_token"] as? String, !token.isEmpty else { throw LoginError.malformed }
-            let seconds = max(1, (json["expires_in"] as? NSNumber)?.doubleValue ?? 3600)
-            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds), grantedScope: json["scope"] as? String, refreshToken: json["refresh_token"] as? String))
+            let seconds = (json["expires_in"] as? NSNumber)?.doubleValue ?? 3600
+            guard seconds.isFinite, seconds > 0 else { throw LoginError.malformed }
+            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds), grantedScope: json["scope"] as? String, refreshToken: json["refresh_token"] as? String,
+                clientToken: AuthLifecycle.nonempty(json["client_token"]), clientTokenExpiresAt: AuthLifecycle.clientExpiry(json, now: now)))
         }
         switch json["error"] as? String {
         case "authorization_pending": return .pending
@@ -115,6 +122,7 @@ final class DeviceLogin {
             let result: Result<([String: Any], Int), Error> = Result {
                 if let error = error { throw error }
                 guard let http = response as? HTTPURLResponse, let data = data else { throw LoginError.malformed }
+                try AuthLifecycle.checkClock(http)
                 guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw LoginError.http(http.statusCode) }
                 return (json, http.statusCode)
             }
