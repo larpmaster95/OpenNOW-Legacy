@@ -1,0 +1,38 @@
+name: iOS legacy build
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Hosted macOS 15 (experimental) or self-hosted Mac with Xcode 15.4'
+        required: true
+        type: choice
+        options:
+          - hosted
+          - legacy-mac
+        default: hosted
+jobs:
+  build:
+    runs-on: ${{ inputs.runner == 'legacy-mac' && 'self-hosted' || 'macos-15' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        env:
+          RUNNER_CHOICE: ${{ inputs.runner }}
+        run: |
+          if [ "$RUNNER_CHOICE" = legacy-mac ]; then
+            XCODE=/Applications/Xcode_15.4.app
+          else
+            XCODE=/Applications/Xcode_16.4.app
+            echo '::warning::Xcode 16.4 is outside Apple’s supported iOS 12 deployment range. This is an experimental unsigned build only.'
+          fi
+          test -d "$XCODE" || { echo "Missing $XCODE"; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+      - run: xcodebuild -version
+      - run: command -v xcodegen || brew install xcodegen
+      - run: bash scripts/test.sh
+      - run: bash scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenNOWLegacy-v0.3-unsigned
+          path: dist/OpenNOWLegacy-unsigned.ipa

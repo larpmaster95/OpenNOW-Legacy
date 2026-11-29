@@ -1,0 +1,33 @@
+name: OpenNOWLegacy
+options:
+  deploymentTarget:
+    iOS: '12.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    IPHONEOS_DEPLOYMENT_TARGET: '12.0'
+packages:
+  Starscream:
+    url: https://github.com/daltoniam/Starscream.git
+    exactVersion: 4.0.8
+targets:
+  OpenNOWLegacy:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - framework: Frameworks/WebRTC.xcframework
+        embed: true
+        codeSign: false
+      - package: Starscream
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.opennowlegacy.client
+        PRODUCT_NAME: OpenNOWLegacy
+        INFOPLIST_FILE: Info.plist
+        TARGETED_DEVICE_FAMILY: '1,2'
+        SUPPORTS_MACCATALYST: NO
+        ARCHS: arm64
+        LD_RUNPATH_SEARCH_PATHS: '$(inherited) @executable_path/Frameworks'
+    scheme:
+      gatherCoverageData: false

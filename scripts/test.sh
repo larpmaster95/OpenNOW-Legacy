@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+swiftc -swift-version 5 Sources/Catalog.swift Sources/Settings.swift Sources/DeviceAuth.swift Sources/CloudAPI.swift Sources/SessionConnectionPolicy.swift Sources/NativeStreamSDP.swift Tests/main.swift -o "$work/tests"
+"$work/tests"
