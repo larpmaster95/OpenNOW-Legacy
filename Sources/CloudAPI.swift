@@ -64,7 +64,7 @@ enum CloudCatalogWire {
     static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
         switch endpoint {
         case .publicInfo, .publicCatalog:
-            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.3.2 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.1 (iOS)"]
         case .serverInfo, .authenticated:
             var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
             if endpoint == .authenticated {
@@ -78,7 +78,9 @@ enum CloudCatalogWire {
             }
             return headers
         case .session:
-            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"NVIDIA-CLASSIC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "nv-device-make":"APPLE", "nv-device-model":"iOS", "nv-browser-type":"CHROME", "x-device-id":device, "User-Agent":upstreamAgent]
+            // This client implements WebRTC, not the upstream native NVST transport.
+            // Match upstream NativeStreamNVSTConfiguration for the NVIDIA cloudmatch host.
+            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "nv-device-make":"APPLE", "nv-device-model":"iOS", "nv-browser-type":"CHROME", "x-device-id":device, "User-Agent":upstreamAgent]
         }
     }
     static func canUsePublicCatalog(_ error: Error) -> Bool {
@@ -104,7 +106,7 @@ enum CloudCatalogWire {
 // Only expose bounded numeric provider codes and coarse error categories, never raw response text.
 enum CloudSessionDiagnostics {
     static func details(_ data: Data?) -> String {
-        guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any] else { return "\nProvider returned no structured error." }
+        guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any] else { return "\nProvider returned no structured error (\(data?.count ?? 0) bytes)." }
         return details(json)
     }
     static func details(_ json: [String:Any]) -> String {
@@ -126,7 +128,7 @@ enum CloudSessionWire {
         // ownership, linked accounts, connected controllers or ad completion.
         let signature = "opennow-ios-stream-v2;res=\(profile.width)x\(profile.height);fps=\(profile.fps);bitrate=\(profile.maxBitrateKbps / 1000);codec=H264;transport=webrtc;color=8bit420;hdr=0;l4s=0;keyboard=en-US;language=en-US"
         let meta = [["key":"SubSessionId","value":UUID().uuidString], ["key":"wssignaling","value":"1"], ["key":"GSStreamerType","value":"WebRTC"], ["key":"networkType","value":"Unknown"], ["key":"ClientImeSupport","value":"0"], ["key":"preferredLauncher","value":variant.store], ["key":"clientPhysicalResolution","value":"{\"horizontalPixels\":\(profile.width),\"verticalPixels\":\(profile.height)}"], ["key":"OpenNOWStreamSettingsSignature","value":signature], ["key":"surroundAudioInfo","value":"2"]]
-        let data: [String:Any] = ["appId":variant.id,"internalTitle":game.title,"availableSupportedControllers":[Int](),"networkTestSessionId":NSNull(),"parentSessionId":NSNull(),"clientIdentification":"GFN-PC","deviceHashId":device,"clientVersion":"30.0","sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"windows","clientRequestMonitorSettings":[["monitorId":0,"positionX":0,"positionY":0,"widthInPixels":profile.width,"heightInPixels":profile.height,"framesPerSecond":profile.fps,"sdrHdrMode":0,"displayData":NSNull(),"hdr10PlusGamingData":NSNull(),"dpi":100]],"useOps":true,"audioMode":2,"metaData":meta,"sdrHdrMode":0,"clientDisplayHdrCapabilities":NSNull(),"surroundAudioInfo":0,"remoteControllersBitmap":0,"clientTimezoneOffset":TimeZone.current.secondsFromGMT()*1000,"enhancedStreamMode":1,"appLaunchMode":2,"secureRTSPSupported":false,"partnerCustomData":"","enablePersistingInGameSettings":false,"requestedStreamingFeatures":["reflex":false,"bitDepth":0,"trueHdr":false,"enabledL4S":false,"supportedHidDevices":0,"profile":0,"fallbackToLogicalResolution":false,"chromaFormat":0,"prefilterMode":0,"prefilterSharpness":0,"prefilterNoiseReduction":0,"hudStreamingMode":0]]
+        let data: [String:Any] = ["appId":variant.id,"internalTitle":game.title,"availableSupportedControllers":[Int](),"networkTestSessionId":NSNull(),"parentSessionId":NSNull(),"clientIdentification":"GFN-PC","deviceHashId":device,"clientVersion":"30.0","sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"browser","clientRequestMonitorSettings":[["monitorId":0,"positionX":0,"positionY":0,"widthInPixels":profile.width,"heightInPixels":profile.height,"framesPerSecond":profile.fps,"sdrHdrMode":0,"displayData":NSNull(),"hdr10PlusGamingData":NSNull(),"dpi":100]],"useOps":true,"audioMode":2,"metaData":meta,"sdrHdrMode":0,"clientDisplayHdrCapabilities":NSNull(),"surroundAudioInfo":0,"remoteControllersBitmap":0,"clientTimezoneOffset":TimeZone.current.secondsFromGMT()*1000,"enhancedStreamMode":1,"appLaunchMode":2,"secureRTSPSupported":false,"partnerCustomData":"","enablePersistingInGameSettings":false,"requestedStreamingFeatures":["reflex":false,"bitDepth":0,"trueHdr":false,"enabledL4S":false,"supportedHidDevices":0,"profile":0,"fallbackToLogicalResolution":false,"chromaFormat":0,"prefilterMode":0,"prefilterSharpness":0,"prefilterNoiseReduction":0,"hudStreamingMode":0]]
         return ["sessionRequestData":data]
     }
 }
@@ -152,7 +154,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.1)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -225,7 +227,7 @@ final class CloudAPI {
         call(URL(string: base + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: payload) { result in
             done(result.flatMap { json in Result { try CloudAllocation.parse(json) } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)", status: status)
             })
         }
     }

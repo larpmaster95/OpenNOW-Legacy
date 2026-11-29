@@ -170,7 +170,11 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         if count>0 { pad.isHidden = !controlsVisible; status.isHidden = !showStats && inputReady && now.timeIntervalSince(lastFrameArrival)<5; status.text = "Decoded \(w)×\(h) • ~\(Int(fps.rounded())) FPS • input \(inputReady ? "ready" : "waiting")\n\(muted ? "Muted" : audioStatus)"; if now.timeIntervalSince(lastFrameArrival)>=5 { status.text = (status.text ?? "") + "\nNo new video frames for 5s" } }
         else { status.isHidden=false; status.text = "\(connected ? "ICE connected" : "Negotiating ICE") • no decoded frames\nVideo track: \(track == nil ? "waiting" : "received") • Audio track: \(audioTrack == nil ? "waiting" : "received")\n\(audioStatus)"; if now.timeIntervalSince(mediaStarted ?? now)>60 { status.text = (status.text ?? "") + "\nNo video after 60s. End and try Balanced." } }
     }
-    private func fail(_ message: String) { guard !closed else { return }; status.isHidden = false; status.text = message; cleanup() }
+    private func fail(_ message: String) {
+        guard !closed else { return }; status.isHidden = false; status.text = message; cleanup()
+        navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Copy error", style: .plain, target: self, action: #selector(copyError))]
+    }
+    @objc private func copyError() { UIPasteboard.general.string = status.text }
     private func cleanup() { guard !closed else { return }; releaseControls(); sendPad(connected:false); closed = true; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
     @objc private func end() { cleanup(); navigationController?.popViewController(animated: true) }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); if isMovingFromParent { cleanup() } }

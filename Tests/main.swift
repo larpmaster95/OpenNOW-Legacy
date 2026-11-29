@@ -103,9 +103,11 @@ let sessionVariant = sessionGame.variants[0]
 let profile = StreamVideoProfile(StreamPreset.choices[1])
 let sessionBody = CloudSessionWire.body(sessionGame, variant: sessionVariant, profile: profile, device:"device")["sessionRequestData"] as! [String:Any]
 precondition(sessionBody["appId"] as? String == "1234")
-precondition(sessionBody["clientPlatformName"] as? String == "windows")
+precondition(sessionBody["clientPlatformName"] as? String == "browser")
 precondition(sessionBody["userAge"] == nil && sessionBody["accountLinked"] == nil)
 precondition(sessionBody["remoteControllersBitmap"] as? Int == 0)
+precondition(sessionBody["enablePersistingInGameSettings"] as? Bool == false)
+precondition(sessionBody["secureRTSPSupported"] as? Bool == false)
 let metadata = Dictionary(uniqueKeysWithValues: (sessionBody["metaData"] as! [[String:String]]).map { ($0["key"]!, $0["value"]!) })
 precondition(metadata["GSStreamerType"] == "WebRTC" && metadata["clientPhysicalResolution"] == "{\"horizontalPixels\":1280,\"verticalPixels\":720}")
 precondition(metadata["OpenNOWStreamSettingsSignature"]?.contains("transport=webrtc") == true)
@@ -125,7 +127,8 @@ calls = 0
 testStart(sessionVariant, handler: { request in
     calls += 1
     precondition(request.httpMethod == "POST" && request.url!.path == "/v2/session")
-    precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "NVIDIA-CLASSIC")
+    precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "WEBRTC")
+    precondition(request.value(forHTTPHeaderField:"nv-client-type") == "BROWSER")
     precondition(request.value(forHTTPHeaderField:"nv-device-os") == "WINDOWS")
     precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
     precondition(request.value(forHTTPHeaderField:"nv-browser-type") == "CHROME")
@@ -134,6 +137,7 @@ testStart(sessionVariant, handler: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
+    precondition(message.contains("browser / WebRTC (0.4.1)"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })

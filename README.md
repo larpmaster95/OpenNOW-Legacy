@@ -1,4 +1,11 @@
-# OpenNOW Legacy 0.4.0 — touch controls and media update
+# OpenNOW Legacy 0.4.1 — WebRTC allocation correction
+
+## 0.4.1
+
+- Applies the browser/WebRTC allocation profile used by the original iOS source in `NativeStreamNVSTConfiguration` when native NVST is disabled on the CloudMatch service. Changes session header type and streamer plus platform name, not the catalog profile.
+- Shows the selected transport profile and catalog source in allocation errors; adds a Copy error button. No raw provider bodies, account tokens, or automatic allocation retries.
+- No fabricated age, account linking, ownership, or eligibility claims. The service must still authorize the session. If HTTP 500 persists, compare with the official client using the same account and eligible game; send the copied error.
+- Mock tests do not establish live service compatibility. Audio, video and touch controls remain experimental.
 
 Independent, unofficial iOS 12 ARM64 project, adapted from the supplied OpenNOW iOS branch (see UPSTREAM-LICENSE). Not affiliated with NVIDIA. Use your own permitted account and supported region, and follow the provider's terms and age, membership, game ownership and parental controls.
 
@@ -35,7 +42,7 @@ Independent, unofficial iOS 12 ARM64 project, adapted from the supplied OpenNOW 
 ## Compile from Windows with GitHub Actions
 
 1. Extract this ZIP. Create a new empty private repository on GitHub. Do not add a README or .gitignore on the website if using the commands below.
-2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.0` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
+2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.1` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
 
 ```cmd
 git init
@@ -48,7 +55,7 @@ git push -u origin main
 
 If Git asks for your author name/email, configure them locally; authenticate through Git Credential Manager. Do not put credentials or NVIDIA tokens in the repo.
 3. On GitHub: Actions > iOS legacy build > Run workflow > choose `hosted` > Run workflow. Actions must be enabled. The workflow uses `macos-15` and Xcode 16.4, which Apple does NOT officially support for iOS 12 deployment. This hosted mode is experimental and can fail at compilation, linking or on-device launch. It must not silently increase the deployment target.
-4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.0-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
+4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.1-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
 5. If it fails, open the red build step and copy the first relevant `error:` lines. There is no guarantee that changing Xcode flags fixes SDK incompatibility.
 
 ## Supported legacy compiler
