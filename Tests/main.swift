@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.4.7)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
+    precondition(message.contains("native iOS / WebRTC (0.4.8)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -295,7 +295,11 @@ CatalogStub.handler = { request in
     calls47.append(request.url!.path)
     switch request.url!.path {
     case "/userinfo": return (200,["sub":"PRIVATE-SUBJECT","age":17])
-    case "/graphql": return (200,["data":["userAccount":["subscriptions":[["id":"PRIVATE-SUBSCRIPTION"]],"storesData":[["store":"STEAM","accountLinkingData":["userIdentifier":"PRIVATE-LINK"]]]]]])
+    case "/graphql":
+        precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
+        precondition(request.value(forHTTPHeaderField:"nv-device-os") == "IOS")
+        if calls47.filter({$0 == "/graphql"}).count == 1 { return (400,[:]) }
+        return (200,["data":["userAccount":["storesData":[["store":"STEAM"]]]]])
     case "/v2/serverInfo": return (200,["requestStatus":["serverId":"fixture-vpc"]])
     case "/v4/subscriptions":
         precondition(request.httpMethod == "GET" && request.url!.host == "mes.geforcenow.com")
@@ -309,7 +313,7 @@ CatalogStub.handler = { request in
 api47.accountDiagnostics { report47 = $0 }
 let deadline47 = Date().addingTimeInterval(5)
 while report47 == nil && Date() < deadline47 { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
-precondition(calls47 == ["/userinfo","/graphql","/v2/serverInfo","/v4/subscriptions"])
+precondition(calls47 == ["/userinfo","/graphql","/graphql","/v2/serverInfo","/v4/subscriptions"])
 precondition(report47?.contains("Gameplay allowed: No") == true && report47?.contains("STEAM: reported") == true && report47?.contains("PRIVATE-") == false)
 http47.invalidateAndCancel()
 print("PASS: separate library and store connection, scope reporting, membership read-only requests and redacted diagnostic report")

@@ -63,7 +63,7 @@ struct CloudAllocation {
 enum CloudCatalogWire {
     enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo, membership, accountInfo }
     static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
-    static let legacyAgent = "OpenNOWLegacy/0.4.7 (iOS)"
+    static let legacyAgent = "OpenNOWLegacy/0.4.8 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -88,7 +88,14 @@ enum CloudCatalogWire {
                 headers["nv-browser-type"] = "CHROME"
             }
             return headers
-        case .membership, .accountInfo:
+        case .accountInfo:
+            var fields = headers(.session, token: token, client: client, device: device)
+            fields["Content-Type"] = "application/json"
+            fields["Accept"] = "application/json, text/plain, */*"
+            fields["Origin"] = "https://play.geforcenow.com"
+            fields["Referer"] = "https://play.geforcenow.com/"
+            return fields
+        case .membership:
             var fields = headers(.session, token: token, client: client, device: device)
             fields["Content-Type"] = "application/json"
             return fields
@@ -277,7 +284,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.7)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.8)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -368,8 +375,7 @@ final class CloudAPI {
         call(URL(string: "https://login.nvidia.com/userinfo")!, endpoint: .userInfo) { result in
             if case .failure(let error) = result, isAuthFailure(error) { done(.failure(error)); return }
             let age = (try? result.get()).flatMap(CloudLaunchFacts.providerAge)
-            let query = AccountDiagnosticsWire.accountQuery
-            self.call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":query], endpoint: .accountInfo) { result in
+            self.readStoreConnections { result in
                 if case .failure(let error) = result, isAuthFailure(error) { done(.failure(error)); return }
                 let linked = (try? result.get()).flatMap { CloudLaunchFacts.providerLink($0, store: store) }
                 done(.success(CloudLaunchFacts(age: age, linked: linked)))
@@ -392,6 +398,19 @@ final class CloudAPI {
             })
         }
     }
+    // Read only; retry a rejected full query once with fewer fields, never after 401/403.
+    private func readStoreConnections(done: @escaping (Result<[String:Any],Error>) -> Void) {
+        let url = URL(string: "https://games.geforce.com/graphql")!
+        call(url, method: "POST", body: ["query":AccountDiagnosticsWire.accountQuery], endpoint: .accountInfo) { result in
+            let retry: Bool
+            switch result {
+            case .failure(let error): retry = (error as? CloudFailure)?.status == 400
+            case .success(let json): retry = json["errors"] != nil
+            }
+            guard retry else { done(result); return }
+            self.call(url, method: "POST", body: ["query":AccountDiagnosticsWire.minimalAccountQuery], endpoint: .accountInfo, done: done)
+        }
+    }
     func accountDiagnostics(done: @escaping (String) -> Void) {
         call(URL(string: "https://login.nvidia.com/userinfo")!, endpoint: .userInfo) { user in
             let identity = try? user.get()
@@ -400,7 +419,7 @@ final class CloudAPI {
             case .success: identityLine = "Identity endpoint: OK; age \(identity.flatMap(CloudLaunchFacts.providerAge) == nil ? "not supplied" : "provider supplied")"
             case .failure(let error): identityLine = "Identity endpoint: \(AccountDiagnosticsWire.requestFailure(error))"
             }
-            self.call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":AccountDiagnosticsWire.accountQuery], endpoint: .accountInfo) { account in
+            self.readStoreConnections { account in
                 let accountLine: String
                 switch account {
                 case .success(let json): accountLine = AccountDiagnosticsWire.accountSummary(json)

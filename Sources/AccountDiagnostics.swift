@@ -3,7 +3,8 @@ import Foundation
 // All values in the shareable report are bounded provider enums or coarse states.
 // No token, subject ID, account name, store identifier, or raw response is exported.
 enum AccountDiagnosticsWire {
-    static let accountQuery = "query LegacyAccountDiagnostics { userAccount { subscriptions { id } storesData { store accountLinkingData { userDisplayName expiresIn userIdentifier accountSyncingData { totalNumberOfSyncedGfnGames syncState syncDate } } } } }"
+    static let accountQuery = "{ userAccount { subscriptions { id } storesData { store accountLinkingData { expiresIn } } } }"
+    static let minimalAccountQuery = "{ userAccount { storesData { store } } }"
     static func scopeSummary(_ granted: String?) -> String {
         let expected = DeviceAuthWire.requestedScope.split(separator: " ").map(String.init)
         guard let granted = granted, granted.count <= 4096 else { return "Requested scopes: " + expected.joined(separator: ", ") + "\nGranted scopes: not reported; no inference from token contents." }
