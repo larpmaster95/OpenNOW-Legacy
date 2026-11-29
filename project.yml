@@ -14,7 +14,11 @@ targets:
   OpenNOWLegacy:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - path: Sources
+        excludes: [LegacyTestClip.mp4]
+      - path: Sources/LegacyTestClip.mp4
+        buildPhase: resources
     dependencies:
       - framework: Frameworks/WebRTC.xcframework
         embed: true

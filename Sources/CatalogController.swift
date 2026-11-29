@@ -14,16 +14,29 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
         refreshControl = UIRefreshControl(); refreshControl?.tintColor = mint; refreshControl?.addTarget(self, action: #selector(refresh), for: .valueChanged)
         status.textColor = muted; status.font = .systemFont(ofSize: 14); status.numberOfLines = 0; status.textAlignment = .center; status.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 130); tableView.tableHeaderView = status; status.text = "Sign in to load your NVIDIA catalog."
     }
-    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); let key = LegacyAccount.load().flatMap { $0.valid ? $0.accessToken : nil }; if key != signedKey || (games.isEmpty && !loading) { refresh() } }
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); let stored = LegacyAccount.load(); let key = stored?.accessToken; if key != signedKey || (stored.map { AuthLifecycle.needsRefresh($0) } ?? false) || (games.isEmpty && !loading) { refresh() } }
     @objc private func refresh() {
-        let tokens = LegacyAccount.load(); let key = tokens.flatMap { $0.valid ? $0.accessToken : nil }
-        if loading && key == signedKey { return }
-        if key != signedKey { games = []; cache.removeAllObjects(); update() }; signedKey = key; generation = UUID(); let current = generation; lastError = nil
-        guard let tokens = tokens, tokens.valid else { api = nil; games = []; loading = false; update(); status.text = "Sign in using the Account tab, then return here."; refreshControl?.endRefreshing(); return }
+        if loading { return }
+        let key = LegacyAccount.load()?.accessToken
+        if key != signedKey { games = []; cache.removeAllObjects(); update() }
+        generation = UUID(); let current = generation; lastError = nil; loading = true
+        status.text = "Checking saved NVIDIA authorization…"; refreshControl?.beginRefreshing()
+        LegacyAccount.auth.fresh { [weak self] result in
+            guard let self = self, self.generation == current else { return }
+            switch result {
+            case .failure(let error):
+                self.api = nil; self.games = []; self.loading = false; self.lastError = error.localizedDescription + " Sign in again in Account if needed."; self.update(); self.refreshControl?.endRefreshing()
+            case .success(let tokens): self.loadCatalog(tokens, current: current)
+            }
+        }
+    }
+    private func loadCatalog(_ tokens: LegacyTokens, current: UUID) {
+        signedKey = tokens.accessToken
         let device = UserDefaults.standard.string(forKey: "legacyDeviceIdentifier") ?? UUID().uuidString; UserDefaults.standard.set(device, forKey: "legacyDeviceIdentifier")
         let client = CloudAPI(tokens, device: device); api = client; loading = true; status.text = "Loading NVIDIA catalog…"; refreshControl?.beginRefreshing()
         client.catalog(progress: { [weak self] n in guard let self = self, self.generation == current else { return }; self.status.text = "Loading \(client.catalogSource) • \(n) games" }, done: { [weak self] result in
             guard let self = self, self.generation == current else { return }; self.loading = false; self.refreshControl?.endRefreshing()
+            guard LegacyAccount.load()?.accessToken == tokens.accessToken else { self.refresh(); return }
             switch result { case .success(let games): self.games = games; self.update(); case .failure(let error): self.lastError = error.localizedDescription; self.update() }
         })
     }
@@ -66,7 +79,24 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
         }.joined(separator: "\n")
         let details = "Catalog state: \(AccountDiagnosticsWire.label(game.state) ?? "unknown")\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "not reported")\n" + variants
         let alert = UIAlertController(title: game.title, message: String(game.description.prefix(220)) + "\n\n" + details, preferredStyle: .alert)
-        for variant in game.variants { alert.addAction(UIAlertAction(title: "Play • \(variant.store)", style: .default) { [weak self] _ in guard let self = self, let api = self.api, LegacyAccount.load()?.valid == true else { return }; self.navigationController?.pushViewController(StreamController(api: api, game: game, variant: variant), animated: true) }) }
+        for variant in game.variants { alert.addAction(UIAlertAction(title: "Play • \(variant.store)", style: .default) { [weak self] _ in self?.launch(game, variant: variant) }) }
         let saved = favorites.contains(game.id); alert.addAction(UIAlertAction(title: saved ? "Remove favorite" : "Add favorite", style: .default) { [weak self] _ in guard let self = self else { return }; if saved { self.favorites.remove(game.id) } else { self.favorites.insert(game.id) }; UserDefaults.standard.set(Array(self.favorites), forKey: "cloudFavorites"); self.update() }); alert.addAction(UIAlertAction(title: "Close", style: .cancel)); present(alert, animated: true)
     }
+    private func launch(_ game: CloudTitle, variant: LaunchVariant) {
+        guard let api = api, !loading else { return }
+        loading = true; status.text = "Checking authorization before launch…"
+        LegacyAccount.auth.fresh { [weak self] result in
+            guard let self = self else { return }; self.loading = false; self.update()
+            guard self.api === api, self.viewIfLoaded?.window != nil else { return }
+            switch result {
+            case .success(let tokens):
+                // Re-fetch the personalized library if the account changed while the game picker was open.
+                guard tokens.accessToken == self.signedKey else { self.refresh(); return }
+                api.updateCredentials(tokens)
+                self.navigationController?.pushViewController(StreamController(api: api, game: game, variant: variant), animated: true)
+            case .failure(let error): self.lastError = error.localizedDescription; self.update()
+            }
+        }
+    }
+
 }

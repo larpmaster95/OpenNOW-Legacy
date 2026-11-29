@@ -1,3 +1,26 @@
+# OpenNOW Legacy 0.5.0 — authentication, readiness and local media diagnostics
+
+## Update and test
+- Full source includes the original WebRTC framework. The cumulative patch can be extracted over V0.4.8 or V0.4.9 (repository root, including `.github`).
+- Commit and push the changes, then start a new `iOS legacy build` workflow. Download `OpenNOWLegacy-v0.5.0-unsigned`, and sign with your existing legitimate signing workflow.
+- Sign out and sign in once to allow NVIDIA to issue a refresh credential if supported; older saved tokens decode normally but do not contain one.
+- In Settings > Local media and controls test, look for the moving color pattern, listen for the quiet tone, and move both sticks / press buttons. This plays a bundled synthetic H.264/AAC clip via AVPlayer; it does not test remote WebRTC/Opus or RemoteIO, and does not prove hardware decoding. The controller state and packet size are local only.
+- Open Account > Account & entitlement diagnostics. The report includes a bounded, in-memory HTTP category/status/timing trace; no token values, request payloads, private account IDs or session URLs. Check the refresh credential is reported if issued. Review the report before sharing.
+- Launch the same game/store variant you verified in the official client. Queue positions are displayed only when returned by the provider. The app never automatically retries allocation after a rejection.
+
+## Implemented
+- Standard OAuth refresh-token grant using only a provider-issued refresh credential; Keychain persistence, rotation, single-flight refresh, cancellation and old-token migration. No retry of HTTP 403, no account or entitlement overrides.
+- Catalog query requests library playStatus, as in desktop upstream; preserves the existing basic catalog fallback. Store-link metadata no longer infers linked from a null record.
+- Extracted launch readiness, refresh lifecycle and redacted protocol trace into separate modules. Session polling cancellation and queue display; no existing-session recovery yet.
+- Offline AVPlayer H.264/AAC playback and touch-controller packet preview. Existing cloud transport retained unchanged.
+
+## Limits
+The local Foundation tests and Swift syntax parse passed on Linux. Apple SDK compilation, real authentication refresh, store queries, entitlement approval, WebRTC/Opus playback and remote controller input are not tested here. This is not a confirmed fix for HTTP 403 / 8A91000C. Provider client-token lifecycle and existing-session recovery remain pending. NVIDIA may not support the native iOS 12 profile; use the official client for account, storefront and eligibility decisions. No new third-party clients were imported in this release; the provided desktop/iOS source archives were the implementation references.
+
+---
+
+## Earlier development notes (historical)
+
 # V0.4.9 launch readiness review
 
 Adds selected-variant metadata and explicit provider denial checks, and reports missing subscription fields. Does not modify the session request identity, account information, or transport, and does not resolve or bypass HTTP 403. The existing build workflow remains in use. Live provider access and Apple SDK compilation are untested.

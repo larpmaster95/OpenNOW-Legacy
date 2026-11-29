@@ -9,6 +9,7 @@ struct LegacyTokens: Codable {
     let idToken: String?
     let expiresAt: Date
     var grantedScope: String? = nil
+    var refreshToken: String? = nil
     var valid: Bool { expiresAt > Date() }
 }
 struct LoginPrompt {
@@ -54,7 +55,7 @@ enum DeviceAuthWire {
         if (200..<300).contains(status) {
             guard let token = json["access_token"] as? String, !token.isEmpty else { throw LoginError.malformed }
             let seconds = max(1, (json["expires_in"] as? NSNumber)?.doubleValue ?? 3600)
-            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds), grantedScope: json["scope"] as? String))
+            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds), grantedScope: json["scope"] as? String, refreshToken: json["refresh_token"] as? String))
         }
         switch json["error"] as? String {
         case "authorization_pending": return .pending

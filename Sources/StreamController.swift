@@ -15,6 +15,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private var reliable: RTCDataChannel? { channels.first { $0.label == "input_channel_v1" && $0.readyState == .open } }
     private var partial: RTCDataChannel? { channels.first { $0.label == "input_channel_partially_reliable" && $0.readyState == .open } }
     private var socket: WebSocket?, factory: RTCPeerConnectionFactory?, peer: RTCPeerConnection?, track: RTCVideoTrack?
+    private var pollWork: DispatchWorkItem?
     private var allocation: CloudAllocation?, heartbeat: Timer?, closed = false, connected = false, answerSent = false, remoteReady = false
     private var pendingLocal = [RTCIceCandidate](), pendingRemote = [RTCIceCandidate](), channels = [RTCDataChannel]()
     private var peerID = 0, remoteID = 1, ack = 0
@@ -46,14 +47,19 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         guard !closed else { return }
         do {
             let value = try result.get(); allocation = value
-            if value.adsRequired { fail("This session requires provider advertisements. Ad playback is not supported in V0.4. Use the official client."); return }
+            if value.adsRequired { fail("This session requires provider advertisements. Ad playback is not supported in this build. Use the official client."); return }
             if let route = value.route, value.ready {
-                guard !route.requiresNativeTransport else { fail("This allocation requires NVST/RTSP; V0.4 supports WebRTC only."); return }
+                guard !route.requiresNativeTransport else { fail("This allocation requires NVST/RTSP; this build supports WebRTC only."); return }
                 connect(value, route: route); return
             }
             guard [1,2,3].contains(value.status) else { fail("Provider ended the session (status \(value.status))."); return }
-            status.text = "Waiting for cloud allocation (status \(value.status))…"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in guard let self = self, !self.closed else { return }; self.api.poll(value.id) { [weak self] in self?.handle($0) } }
+            status.text = value.queuePosition.map { "NVIDIA queue position: \($0)" } ?? "Waiting for cloud allocation (status \(value.status))…"
+            pollWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.closed else { return }
+                self.api.poll(value.id) { [weak self] in self?.handle($0) }
+            }
+            pollWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
         } catch { fail(error.localizedDescription) }
     }
     private func connect(_ value: CloudAllocation, route: SessionConnectionPolicy.Route) {
@@ -72,7 +78,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
             guard let self = self, !self.closed else { return }
             switch event {
             case .connected:
-                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.4.8","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
+                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.5.0","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
                 self.heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.send(["hb":1]) }
             case .text(let text): self.receive(text)
             case .binary(let data): if let text = String(data: data, encoding: .utf8) { self.receive(text) }
@@ -175,7 +181,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Copy error", style: .plain, target: self, action: #selector(copyError))]
     }
     @objc private func copyError() { UIPasteboard.general.string = status.text }
-    private func cleanup() { guard !closed else { return }; releaseControls(); sendPad(connected:false); closed = true; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
+    private func cleanup() { guard !closed else { return }; releaseControls(); sendPad(connected:false); closed = true; pollWork?.cancel(); pollWork = nil; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
     @objc private func end() { cleanup(); navigationController?.popViewController(animated: true) }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); if isMovingFromParent { cleanup() } }
 }

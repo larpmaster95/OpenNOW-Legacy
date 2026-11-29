@@ -3,7 +3,7 @@ import Foundation
 // All values in the shareable report are bounded provider enums or coarse states.
 // No token, subject ID, account name, store identifier, or raw response is exported.
 enum AccountDiagnosticsWire {
-    static let accountQuery = "{ userAccount { subscriptions { id } storesData { store accountLinkingData { expiresIn } } } }"
+    static let accountQuery = "{ userAccount { subscriptions { id } storesData { store accountLinkingData { expiresIn userIdentifier } } } }"
     static let minimalAccountQuery = "{ userAccount { storesData { store } } }"
     static func scopeSummary(_ granted: String?) -> String {
         let expected = DeviceAuthWire.requestedScope.split(separator: " ").map(String.init)

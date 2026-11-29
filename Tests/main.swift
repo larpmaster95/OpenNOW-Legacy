@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.4.9)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
+    precondition(message.contains("native iOS / WebRTC (0.5.0)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -278,7 +278,7 @@ let richBody = try CloudSessionWire.body(richGame, variant: richVariant, profile
 precondition(richBody["accountLinked"] as? Bool == true)
 precondition(LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"NOT_OWNED").inLibrary == false)
 precondition(LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"UNKNOWN").inLibrary == nil)
-precondition(CloudLaunchFacts.providerLink(["data":["userAccount":["storesData":[["store":"STEAM","accountLinkingData":NSNull()]]]]],store:"STEAM") == true)
+precondition(CloudLaunchFacts.providerLink(["data":["userAccount":["storesData":[["store":"STEAM","accountLinkingData":NSNull()]]]]],store:"STEAM") == nil)
 precondition(AccountDiagnosticsWire.scopeSummary(nil).contains("not reported"))
 precondition(!AccountDiagnosticsWire.scopeSummary("openid secret-scope").contains("secret-scope"))
 let oldTokens = LegacyTokens(accessToken:"fixture",idToken:nil,expiresAt:Date())
@@ -329,3 +329,39 @@ precondition(LaunchReadiness.summary(readinessVariant).contains("Selected in lib
 precondition(LaunchReadiness.summary(LaunchVariant(id:"1234",store:"STEAM")).contains("Selected in library: unknown"))
 precondition(AccountDiagnosticsWire.membershipSummary([:]).contains("state absent"))
 print("PASS: provider variant readiness and selection diagnostics")
+
+let expiring = LegacyTokens(accessToken:"old-access",idToken:"old-id",expiresAt:now.addingTimeInterval(30),grantedScope:"openid",refreshToken:"old-refresh")
+precondition(AuthLifecycle.needsRefresh(expiring,now:now))
+let renewed = try AuthLifecycle.merge(["access_token":"new-access","expires_in":3600,"refresh_token":"new-refresh"],previous:expiring,now:now)
+precondition(renewed.refreshToken == "new-refresh" && renewed.idToken == "old-id" && renewed.expiresAt.timeIntervalSince(now) == 3600)
+let retained = try AuthLifecycle.merge(["access_token":"new-access","expires_in":3600],previous:expiring,now:now)
+precondition(retained.refreshToken == "old-refresh" && retained.grantedScope == "openid")
+let refreshRequest = try AuthLifecycle.request(expiring)
+precondition(refreshRequest.url?.absoluteString == "https://login.nvidia.com/token" && refreshRequest.httpMethod == "POST")
+precondition(String(data:refreshRequest.httpBody ?? Data(),encoding:.utf8)?.contains("grant_type=refresh_token") == true)
+do { _ = try AuthLifecycle.request(oldTokens); fatalError("missing refresh token accepted") } catch LoginError.expired {}
+do { _ = try AuthLifecycle.merge(["expires_in":3600],previous:expiring); fatalError("missing access token accepted") } catch LoginError.malformed {}
+let oldJSON = Data("{\"accessToken\":\"fixture\",\"expiresAt\":0}".utf8)
+precondition((try! JSONDecoder().decode(LegacyTokens.self,from:oldJSON)).refreshToken == nil)
+let config50 = URLSessionConfiguration.ephemeral; config50.protocolClasses = [CatalogStub.self]
+let http50 = URLSession(configuration:config50)
+var saved50 = LegacyTokens(accessToken:"old",idToken:nil,expiresAt:Date().addingTimeInterval(-10),refreshToken:"refresh-fixture")
+var results50 = [LegacyTokens](), calls50 = 0
+let coordinator50 = AuthCoordinator(load:{saved50},save:{saved50=$0},http:http50)
+CatalogStub.handler = { request in
+    precondition(request.url?.host == "login.nvidia.com"); calls50 += 1
+    return (200,["access_token":"new", "expires_in":3600])
+}
+coordinator50.fresh { if case .success(let tokens)=$0 { results50.append(tokens) } }
+coordinator50.fresh { if case .success(let tokens)=$0 { results50.append(tokens) } }
+let until50 = Date().addingTimeInterval(5)
+while results50.count < 2 && Date() < until50 { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+precondition(results50.count == 2 && calls50 == 1 && saved50.accessToken == "new")
+http50.invalidateAndCancel()
+print("PASS: OAuth refresh request, rotation, saved-token migration and shared refresh coordinator")
+let queue50 = CloudAllocation(id:"test",status:1,data:["seatSetupInfo":["queuePosition":50]])
+precondition(queue50.queuePosition == 50 && !queue50.ready)
+precondition(CloudAllocation(id:"test",status:1,data:["queuePosition":-1]).queuePosition == nil)
+let trace50 = ProtocolTrace(); for _ in 0..<32 { trace50.record(endpoint:.session,method:"POST",status:403,elapsed:0.123) }
+precondition(trace50.report().split(separator:"\n").count == 30 && trace50.report().contains("POST Session: HTTP 403")); trace50.clear(); precondition(trace50.report() == "No requests recorded.")
+print("PASS: queue position and bounded redacted protocol activity")

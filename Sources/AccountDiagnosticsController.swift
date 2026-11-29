@@ -17,7 +17,16 @@ final class AccountDiagnosticsController: UIViewController {
     @objc private func copyReport() { UIPasteboard.general.string = report.text }
     @objc private func refresh() {
         generation = UUID(); let current = generation
-        guard let tokens = LegacyAccount.load(), tokens.valid else { report.text = "Sign in again on the Account tab."; api = nil; return }
+        report.text = "Checking saved authorization…"
+        LegacyAccount.auth.fresh { [weak self] result in
+            guard let self = self, self.generation == current else { return }
+            switch result {
+            case .success(let tokens): self.read(tokens, current: current)
+            case .failure(let error): self.report.text = error.localizedDescription + "\nSign in again on the Account tab."; self.api = nil
+            }
+        }
+    }
+    private func read(_ tokens: LegacyTokens, current: UUID) {
         let device = UserDefaults.standard.string(forKey: "legacyDeviceIdentifier") ?? UUID().uuidString
         UserDefaults.standard.set(device, forKey: "legacyDeviceIdentifier")
         let client = CloudAPI(tokens, device: device); api = client
@@ -25,7 +34,7 @@ final class AccountDiagnosticsController: UIViewController {
         let scope = AccountDiagnosticsWire.scopeSummary(tokens.grantedScope)
         client.accountDiagnostics { [weak self] text in
             guard let self = self, self.generation == current, LegacyAccount.load()?.accessToken == tokens.accessToken else { return }
-            self.report.text = "OpenNOW Legacy 0.4.9\nRead-only account diagnostics\nNative iOS / WebRTC\n\n" + scope + "\n\n" + text + "\n\nThese checks do not grant access. NVIDIA may still reject a session for this device or game. Check account and storefront settings using the official client."
+            self.report.text = "OpenNOW Legacy 0.5.0\nRead-only account diagnostics\nNative iOS / WebRTC\n\n" + scope + "\nRefresh credential: " + (tokens.refreshToken == nil ? "not supplied" : "provider supplied") + "\n\n" + text + "\n\nRecent protocol activity (redacted):\n" + ProtocolTrace.shared.report() + "\n\nThese checks do not grant access. NVIDIA may still reject a session for this device or game. Check account and storefront settings using the official client."
             self.report.setContentOffset(.zero, animated: false)
         }
     }

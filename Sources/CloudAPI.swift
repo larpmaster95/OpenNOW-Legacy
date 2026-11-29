@@ -53,6 +53,10 @@ struct CloudAllocation {
         let nested = [data, data["sessionProgress"] as? [String: Any] ?? [:], data["progressInfo"] as? [String: Any] ?? [:]]
         return nested.contains { row in ["sessionAdsRequired", "isAdsRequired"].contains { (row[$0] as? Bool) == true || (row[$0] as? String)?.lowercased() == "true" } } || !(data["sessionAds"] as? [[String: Any]] ?? []).isEmpty || (data["opportunity"] as? [String: Any])?["queuePaused"] as? Bool == true
     }
+    var queuePosition: Int? {
+        let sections = [data, data["seatSetupInfo"] as? [String:Any] ?? [:], data["sessionProgress"] as? [String:Any] ?? [:], data["progressInfo"] as? [String:Any] ?? [:]]
+        return sections.compactMap { SessionConnectionPolicy.integer($0["queuePosition"]) }.first { $0 > 0 }
+    }
     var route: SessionConnectionPolicy.Route? { SessionConnectionPolicy.resolve(session: data, fallbackHost: nil) }
     var ready: Bool { [2,3].contains(status) && route != nil && !adsRequired }
     static func parse(_ json: [String: Any]) throws -> CloudAllocation {
@@ -65,7 +69,7 @@ struct CloudAllocation {
 enum CloudCatalogWire {
     enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo, membership, accountInfo }
     static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
-    static let legacyAgent = "OpenNOWLegacy/0.4.8 (iOS)"
+    static let legacyAgent = "OpenNOWLegacy/0.5.0 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -183,27 +187,10 @@ struct CloudLaunchFacts {
         guard let stores = AccountDiagnosticsWire.stores(json) else { return nil }
         let target = AccountDiagnosticsWire.normalizeStore(store)
         guard let entry = stores.first(where: { AccountDiagnosticsWire.normalizeStore($0["store"] as? String ?? "") == target }) else { return nil }
-        if AccountDiagnosticsWire.linkState(entry).contains("expired") { return nil }
-        return true // matching store record is the marker; optional link details may be null
+        guard let link = entry["accountLinkingData"] as? [String:Any], let id = link["userIdentifier"] as? String, !id.isEmpty, !AccountDiagnosticsWire.linkState(entry).contains("expired") else { return nil }
+        return true
     }
     var diagnostic: String { "Account metadata: age \(age == nil ? "not provided" : "provider supplied") • store link \(linked == nil ? "unknown" : (linked == true ? "linked" : "not linked"))" }
-}
-// Only block explicit provider denials. Unknown metadata stays unknown.
-enum LaunchReadiness {
-    static func restriction(_ variant: LaunchVariant) -> String? {
-        if variant.libraryStatus == "NOT_OWNED" { return "NVIDIA reports that this store version is not owned. Check your library in the official client." }
-        if variant.librarySelected == false { return "This store version is not selected in your NVIDIA library. Choose the version in the official client, then refresh." }
-        if variant.playStatus == "NOT_PLAYABLE" { return "NVIDIA reports that this store version is not playable." }
-        switch variant.availability {
-        case "PATCHING": return "This store version is being patched. Try again later."
-        case "SERVER_MAINTENANCE": return "This store version is under maintenance. Try again later."
-        default: return nil
-        }
-    }
-    static func summary(_ variant: LaunchVariant) -> String {
-        let selection = variant.librarySelected.map { $0 ? "yes" : "no" } ?? "unknown"
-        return "Variant availability: \(AccountDiagnosticsWire.label(variant.availability) ?? "unknown") • Selected in library: \(selection) • Variant play status: \(AccountDiagnosticsWire.label(variant.playStatus) ?? "unknown")"
-    }
 }
 enum CloudSessionWire {
     static func body(_ game: CloudTitle, variant: LaunchVariant, profile: StreamVideoProfile, device: String, facts: CloudLaunchFacts = CloudLaunchFacts()) throws -> [String:Any] {
@@ -258,8 +245,8 @@ struct CloudRegion: Equatable {
     }
 }
 final class CloudAPI {
-    private let token: String
-    private let accessToken: String
+    private var token: String
+    private var accessToken: String
     private let http: URLSession
     #if LEGACY_TESTING
     // Test-only observer: inspect serialized bytes before Foundation can move them into a stream.
@@ -290,6 +277,7 @@ final class CloudAPI {
         }
     }
     init(_ tokens: LegacyTokens, device: String, http: URLSession = URLSession(configuration: .ephemeral)) { token = tokens.idToken ?? tokens.accessToken; accessToken = tokens.accessToken; self.device = device; self.http = http }
+    func updateCredentials(_ tokens: LegacyTokens) { token = tokens.idToken ?? tokens.accessToken; accessToken = tokens.accessToken }
     private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, endpoint: CloudCatalogWire.Endpoint = .session, done: @escaping (Result<[String: Any], Error>) -> Void) {
         var req = URLRequest(url: url, timeoutInterval: 30); req.httpMethod = method
         let headers = CloudCatalogWire.headers(endpoint, token: endpoint == .userInfo ? accessToken : token, client: client, device: device)
@@ -299,16 +287,20 @@ final class CloudAPI {
         #if LEGACY_TESTING
         inspectRequestForTests?(req)
         #endif
+        let traceStart = Date()
         http.dataTask(with: req) { data, response, error in
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.9)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.5.0)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
                 guard let data = data, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudFailure(message: "\(stage): malformed service response.") }; return json
-            }; DispatchQueue.main.async { done(result) }
+            }; DispatchQueue.main.async {
+                ProtocolTrace.shared.record(endpoint: endpoint, method: method, status: (response as? HTTPURLResponse)?.statusCode, elapsed: Date().timeIntervalSince(traceStart))
+                done(result)
+            }
         }.resume()
     }
     func catalog(progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
@@ -352,13 +344,13 @@ final class CloudAPI {
           apps(vpcId: $vpcId, language: "en_US", orderBy: $sort, first: 250, after: $cursor, filters: $filters) {
             pageInfo { hasNextPage endCursor totalCount }
             items { id title shortDescription publisherName images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
-              variants { id appStore gfn { status library { status selected } } } gfn { playabilityState minimumMembershipTierLabel } }
+              variants { id appStore gfn { status library { status selected playStatus } } } gfn { playabilityState minimumMembershipTierLabel } }
           }
         }
         """
         let variables: [String:Any] = publicCatalog ? ["vpcId":vpc,"locale":"en_US","first":250,"after":cursor] : ["vpcId":vpc,"cursor":cursor,"filters":[String:Any](),"sort":"itemMetadata.relevance:DESC,sortName:ASC"]
         let url = URL(string: publicCatalog ? "https://public.games.geforce.com/graphql" : "https://games.geforce.com/graphql")!
-        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : (rich ? query : query.replacingOccurrences(of: "variants { id appStore gfn { status library { status selected } } } gfn { playabilityState minimumMembershipTierLabel }", with: "variants { id appStore } gfn { playabilityState }")),"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
+        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : (rich ? query : query.replacingOccurrences(of: "variants { id appStore gfn { status library { status selected playStatus } } } gfn { playabilityState minimumMembershipTierLabel }", with: "variants { id appStore } gfn { playabilityState }")),"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
             do {
                 let raw = try result.get()
                 if !publicCatalog && rich && raw["errors"] != nil {

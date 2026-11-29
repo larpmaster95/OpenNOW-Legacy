@@ -4,6 +4,7 @@ import SafariServices
 
 // Tokens remain in the device-only Keychain, never in UserDefaults or logs.
 enum LegacyAccount {
+    static let auth = AuthCoordinator(load: { LegacyAccount.load() }, save: { try LegacyAccount.save($0) })
     private static var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "org.opennowlegacy.client", kSecAttrAccount as String: "nvidia"] }
     static func load() -> LegacyTokens? {
         var request = query; request[kSecReturnData as String] = true; request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -22,6 +23,7 @@ enum LegacyAccount {
         throw LoginError.storage
     }
     static func clear() throws {
+        auth.cancel(); ProtocolTrace.shared.clear()
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw LoginError.storage }
     }
@@ -47,13 +49,13 @@ final class AccountController: UIViewController {
     }
     private func reset(message: String? = nil) {
         busy = false; prompt = nil; code.text = nil; code.isHidden = true; browser.isHidden = true; start.isHidden = false
-        let authenticated = LegacyAccount.load()?.valid == true
+        let authenticated = LegacyAccount.load() != nil
         start.setTitle(authenticated ? "Sign out on this device" : "Get sign-in code", for: .normal)
         cancel.isHidden = true; diagnostics.isHidden = !authenticated
-        status.text = message ?? (authenticated ? "NVIDIA account authorized. Return to Games to load the catalog." : "Sign in on NVIDIA's own website. No password is collected by this app.")
+        status.text = message ?? (authenticated ? "Saved NVIDIA account. Return to Games to refresh and load the catalog if needed." : "Sign in on NVIDIA's own website. No password is collected by this app.")
     }
     @objc private func begin() {
-        if LegacyAccount.load()?.valid == true {
+        if LegacyAccount.load() != nil {
             do { try LegacyAccount.clear(); reset() } catch { reset(message: error.localizedDescription) }; return
         }
         guard !busy else { return }; diagnostics.isHidden = true; busy = true; start.isHidden = true; cancel.isHidden = false; cancel.setTitle("Cancel sign-in", for: .normal); status.text = "Requesting a sign-in code…"
