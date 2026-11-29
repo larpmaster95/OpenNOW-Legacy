@@ -4,9 +4,9 @@ import CoreFoundation
 // All values in the shareable report are bounded provider enums or coarse states.
 // No token, subject ID, account name, store identifier, or raw response is exported.
 enum AccountDiagnosticsWire {
-    static let accountQuery = "query LegacyAccountConnections { userAccount { subscriptions { id } storesData { store accountLinkingData { expiresIn userIdentifier } } } }"
+    static let accountQuery = "{ userAccount { subscriptions { id } storesData { store accountLinkingData { expiresIn userIdentifier } } } }"
     static func accountBody(minimal: Bool = false) -> [String:Any] {
-        ["query": minimal ? minimalAccountQuery : accountQuery, "operationName": minimal ? "LegacyAccountStores" : "LegacyAccountConnections", "variables": [String:Any]()]
+        ["query": minimal ? minimalAccountQuery : accountQuery]
     }
     // Never export arbitrary GraphQL messages, extension strings or paths.
     static func graphQLErrorSummary(_ json: [String:Any]) -> String? {
@@ -14,6 +14,14 @@ enum AccountDiagnosticsWire {
         let allowed = Set(["GRAPHQL_VALIDATION_FAILED", "GRAPHQL_PARSE_FAILED", "BAD_USER_INPUT", "UNAUTHENTICATED", "FORBIDDEN", "INTERNAL_SERVER_ERROR", "BAD_REQUEST", "NOT_FOUND", "UNAUTHORIZED"])
         let codes = Set(errors.compactMap { ($0["extensions"] as? [String:Any])?["code"] as? String }.filter { allowed.contains($0) })
         return "GraphQL errors: \(errors.count) • Codes: \(codes.isEmpty ? "not reported" : codes.sorted().joined(separator: ", "))"
+    }
+    static func authorizationRejected(_ json: [String:Any]) -> Bool {
+        let errors = json["errors"] as? [[String:Any]] ?? []
+        let denied = Set(["UNAUTHENTICATED", "FORBIDDEN", "UNAUTHORIZED"])
+        return errors.contains { row in
+            guard let code = (row["extensions"] as? [String:Any])?["code"] as? String else { return false }
+            return denied.contains(code)
+        }
     }
     static func canRetryRead(_ json: [String:Any]) -> Bool {
         guard let errors = json["errors"] as? [[String:Any]], !errors.isEmpty else { return false }
@@ -24,7 +32,7 @@ enum AccountDiagnosticsWire {
             return retryable.contains(code)
         }
     }
-    static let minimalAccountQuery = "query LegacyAccountStores { userAccount { storesData { store } } }"
+    static let minimalAccountQuery = "{ userAccount { storesData { store } } }"
     static func scopeSummary(_ granted: String?) -> String {
         let expected = DeviceAuthWire.requestedScope.split(separator: " ").map(String.init)
         guard let granted = granted, granted.count <= 4096 else { return "Requested scopes: " + expected.joined(separator: ", ") + "\nGranted scopes: not reported; no inference from token contents." }

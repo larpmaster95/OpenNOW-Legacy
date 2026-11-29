@@ -74,7 +74,7 @@ struct CloudAllocation {
 enum CloudCatalogWire {
     enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo, membership, accountInfo }
     static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
-    static let legacyAgent = "OpenNOWLegacy/0.6.0 (iOS)"
+    static let legacyAgent = "OpenNOWLegacy/0.6.1 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -297,7 +297,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.6.0)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.6.1)" : ""
                     let graph = endpoint == .accountInfo ? data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String:Any] }.flatMap(AccountDiagnosticsWire.graphQLErrorSummary) : nil
                     let provider = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String:Any] }.flatMap { $0["requestStatus"] as? [String:Any] }
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode, safeDetails: graph, providerStatus: SessionConnectionPolicy.integer(provider?["statusCode"]), providerLabel: CloudSessionDiagnostics.machineLabel(provider?["statusDescription"]))
@@ -414,7 +414,7 @@ final class CloudAPI {
             } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
                 let authorizationNote = status == 403 ? "\nNVIDIA denied this session. Confirm device and account eligibility with NVIDIA; no automatic retry." : ""
-                return CloudFailure(message: "\(error.localizedDescription)\(authorizationNote)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\n\(LaunchReadiness.summary(variant))\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\(authorizationNote)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\n\(LaunchReadiness.summary(variant))\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status, safeDetails: (error as? CloudFailure)?.safeDetails, providerStatus: (error as? CloudFailure)?.providerStatus, providerLabel: (error as? CloudFailure)?.providerLabel)
             })
         }
     }
@@ -428,10 +428,19 @@ final class CloudAPI {
                 let failure = error as? CloudFailure
                 let details = failure?.safeDetails ?? ""
                 retry = failure?.status == 400 && !details.contains("FORBIDDEN") && !details.contains("UNAUTHENTICATED") && !details.contains("UNAUTHORIZED")
-            case .success(let json): retry = AccountDiagnosticsWire.canRetryRead(json)
+            case .success(let json):
+                if AccountDiagnosticsWire.authorizationRejected(json) {
+                    done(.failure(CloudFailure(message: "NVIDIA refused the storefront authorization check.", status: 403, safeDetails: AccountDiagnosticsWire.graphQLErrorSummary(json)))); return
+                }
+                retry = AccountDiagnosticsWire.canRetryRead(json)
             }
             guard retry else { done(result); return }
-            self.call(url, method: "POST", body: AccountDiagnosticsWire.accountBody(minimal: true), endpoint: .accountInfo, done: done)
+            self.call(url, method: "POST", body: AccountDiagnosticsWire.accountBody(minimal: true), endpoint: .accountInfo) { fallback in
+                if case .success(let json) = fallback, AccountDiagnosticsWire.authorizationRejected(json) {
+                    done(.failure(CloudFailure(message: "NVIDIA refused the storefront authorization check.", status: 403, safeDetails: AccountDiagnosticsWire.graphQLErrorSummary(json)))); return
+                }
+                done(fallback)
+            }
         }
     }
     func accountDiagnostics(done: @escaping (String) -> Void) {

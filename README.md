@@ -1,3 +1,7 @@
+# OpenNOW Legacy 0.6.1 — Account request correctness
+
+See README-0.6.1.md for current changes and limitations.
+
 # OpenNOW Legacy 0.6.0 — Session lifecycle update
 
 Apply this patch over 0.5.2, or use the complete source archive. Use the same GitHub Actions workflow (`iOS legacy build`) and sign the unsigned IPA through your normal supported workflow. The artifact is `OpenNOWLegacy-v0.6.0-unsigned`.

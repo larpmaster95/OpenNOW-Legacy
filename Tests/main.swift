@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.6.0)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
+    precondition(message.contains("native iOS / WebRTC (0.6.1)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -373,7 +373,9 @@ precondition(AccountDiagnosticsWire.graphQLErrorSummary(privateGraph)?.contains(
 precondition(!AccountDiagnosticsWire.canRetryRead(privateGraph))
 precondition(AccountDiagnosticsWire.canRetryRead(["errors":[["extensions":["code":"GRAPHQL_VALIDATION_FAILED"]]]]))
 precondition(!AccountDiagnosticsWire.canRetryRead(["errors":[["extensions":["code":"FORBIDDEN"]]]]))
-precondition(AccountDiagnosticsWire.accountBody()["operationName"] as? String == "LegacyAccountConnections")
+precondition(AccountDiagnosticsWire.accountBody().count == 1 && AccountDiagnosticsWire.accountBody()["query"] as? String == AccountDiagnosticsWire.accountQuery)
+precondition(AccountDiagnosticsWire.authorizationRejected(["errors":[["extensions":["code":"FORBIDDEN"]]]]))
+precondition(!AccountDiagnosticsWire.authorizationRejected(["errors":[["extensions":["code":"GRAPHQL_VALIDATION_FAILED"]]]]))
 precondition(AccountDiagnosticsWire.gameplayAllowed(["isGamePlayAllowed":false]) == false)
 precondition(AccountDiagnosticsWire.gameplayAllowed(["isGamePlayAllowed":true,"currentSubscriptionState":["isGamePlayAllowed":false]]) == false)
 precondition(AccountDiagnosticsWire.membershipSummary(["remainingTimeInMinutes":12.5]).contains("12.5 min"))
@@ -456,3 +458,24 @@ while !migrationDone && Date() < migrationDeadline { _ = RunLoop.current.run(mod
 precondition(migrationDone && migrationCalls == ["POST prod.cloudmatchbeta.nvidiagrid.net","GET first.cloudmatchbeta.nvidiagrid.net","DELETE second.cloudmatchbeta.nvidiagrid.net"])
 migrationHTTP.invalidateAndCancel()
 print("PASS: mocked allocation, control migration, queue poll and cleanup")
+
+// A GraphQL denial may arrive in an HTTP 200 response; never proceed to allocation.
+do {
+    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
+    let http = URLSession(configuration: config)
+    let api = CloudAPI(LegacyTokens(accessToken:"access-fixture",idToken:"id-fixture",expiresAt:Date().addingTimeInterval(100)),device:"device",http:http)
+    var seen = [String](), output: Result<CloudAllocation,Error>?
+    CatalogStub.handler = { request in
+        seen.append(request.url!.path)
+        if request.url!.path == "/userinfo" { return (200,["age":17]) }
+        if request.url!.path == "/graphql" { return (200,["errors":[["extensions":["code":"FORBIDDEN"]]]]) }
+        fatalError("Allocation after explicit storefront denial")
+    }
+    api.start(sessionGame,variant:sessionVariant,profile:profile) { output = $0 }
+    let end = Date().addingTimeInterval(5)
+    while output == nil && Date() < end { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+    guard case .failure(let error)? = output else { fatalError("Expected denial") }
+    precondition((error as? CloudFailure)?.status == 403 && seen == ["/userinfo","/graphql"])
+    http.invalidateAndCancel()
+}
+print("PASS: GraphQL HTTP 200 authorization refusal stops launch")
