@@ -16,6 +16,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private var partial: RTCDataChannel? { channels.first { $0.label == "input_channel_partially_reliable" && $0.readyState == .open } }
     private var socket: WebSocket?, factory: RTCPeerConnectionFactory?, peer: RTCPeerConnection?, track: RTCVideoTrack?
     private var pollWork: DispatchWorkItem?
+    private var pollPolicy = SessionPollingPolicy()
     private var allocation: CloudAllocation?, heartbeat: Timer?, closed = false, connected = false, answerSent = false, remoteReady = false
     private var pendingLocal = [RTCIceCandidate](), pendingRemote = [RTCIceCandidate](), channels = [RTCDataChannel]()
     private var peerID = 0, remoteID = 1, ack = 0
@@ -34,7 +35,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         navigationItem.leftItemsSupplementBackButton = true
         navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Controls", style: .plain, target: self, action: #selector(toggleControls)), UIBarButtonItem(title: "Audio", style: .plain, target: self, action: #selector(toggleAudio)), UIBarButtonItem(title: "Stats", style: .plain, target: self, action: #selector(toggleStats))]
         NotificationCenter.default.addObserver(self, selector: #selector(releaseControls), name: UIApplication.willResignActiveNotification, object: nil)
-        padTimer = Timer.scheduledTimer(withTimeInterval: 1.0/30.0, repeats: true) { [weak self] _ in self?.tickPad() }
+        padTimer = Timer.scheduledTimer(withTimeInterval: 1.0/60.0, repeats: true) { [weak self] _ in self?.tickPad() }
         if let t=padTimer { RunLoop.main.add(t,forMode:.common) }
         monitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkMedia() }
         if let t=monitor { RunLoop.main.add(t,forMode:.common) }
@@ -46,21 +47,31 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private func handle(_ result: Result<CloudAllocation, Error>) {
         guard !closed else { return }
         do {
-            let value = try result.get(); allocation = value
+            let value = try result.get(); allocation = value; pollPolicy.reset()
             if value.adsRequired { fail("This session requires provider advertisements. Ad playback is not supported in this build. Use the official client."); return }
             if let route = value.route, value.ready {
                 guard !route.requiresNativeTransport else { fail("This allocation requires NVST/RTSP; this build supports WebRTC only."); return }
                 connect(value, route: route); return
             }
-            guard [1,2,3].contains(value.status) else { fail("Provider ended the session (status \(value.status))."); return }
+            guard SessionPollingPolicy.waiting(value.status) else { fail("Provider ended the session (status \(value.status))."); return }
             status.text = value.queuePosition.map { "NVIDIA queue position: \($0)" } ?? "Waiting for cloud allocation (status \(value.status))…"
-            pollWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.closed else { return }
-                self.api.poll(value.id) { [weak self] in self?.handle($0) }
-            }
-            pollWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
-        } catch { fail(error.localizedDescription) }
+            schedulePoll(id: value.id, delay: SessionPollingPolicy.interval)
+        } catch {
+            // Initial POST errors have no allocation and must never be retried here.
+            if let id = allocation?.id, let delay = pollPolicy.retryDelay(for: error) {
+                status.text = "Temporary queue connection issue. Retrying in \(Int(delay))s (\(pollPolicy.failures)/\(SessionPollingPolicy.maxFailures))…"
+                schedulePoll(id: id, delay: delay)
+            } else { fail(error.localizedDescription) }
+        }
+    }
+    private func schedulePoll(id: String, delay: TimeInterval) {
+        pollWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.closed else { return }
+            self.api.poll(id) { [weak self] in self?.handle($0) }
+        }
+        pollWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
     private func connect(_ value: CloudAllocation, route: SessionConnectionPolicy.Route) {
         guard let url = SessionConnectionPolicy.signInURL(base: route.url, peerName: peerName, sessionID: value.id) else { fail("Invalid signaling URL."); return }
@@ -78,7 +89,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
             guard let self = self, !self.closed else { return }
             switch event {
             case .connected:
-                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.5.0","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
+                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.6.0","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
                 self.heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.send(["hb":1]) }
             case .text(let text): self.receive(text)
             case .binary(let data): if let text = String(data: data, encoding: .utf8) { self.receive(text) }

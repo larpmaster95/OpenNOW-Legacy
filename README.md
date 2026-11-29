@@ -1,3 +1,63 @@
+# OpenNOW Legacy 0.6.0 — Session lifecycle update
+
+Apply this patch over 0.5.2, or use the complete source archive. Use the same GitHub Actions workflow (`iOS legacy build`) and sign the unsigned IPA through your normal supported workflow. The artifact is `OpenNOWLegacy-v0.6.0-unsigned`.
+
+## Reference and scope
+
+Reviewed the uploaded Kasumi-main snapshot (commit 9cddf9d9c03fa06a96d8299a58f259afc2e0b628), particularly `source/gfn_client.c` (`gfn_session_tick`, session response parsing and control routing), `docs/HOW-KASUMI-WORKS.md` sections 4–6, and OpenNOW Vita `src/gfn/cloudmatch.rs` (`poll_session`). New Swift logic is an independent implementation of the observed behavior, not a direct copy of their C or Rust code. No new guessed CloudMatch payload fields are introduced.
+
+- Accept queued session state 0; prefer provider root queue position, then seat, then session. A reported zero is not displayed as a stale positive position.
+- Poll existing allocated sessions every 2 seconds. On transient network/HTTP failures, back off 2, 4, 8, then 15 seconds, with up to 12 consecutive retries. Successful polling resets the budget. Do not retry an initial allocation POST or explicit authorization failures. HTTP 429 is not retried automatically in this release. No unbounded patching wait is implemented.
+- Accept server-directed control hostname migrations only on the existing trusted CloudMatch DNS suffixes. Raw IP addresses, arbitrary URLs and non-provider hostnames are not accepted. Polling and deletion stay on the last validated endpoint. Unexpected session IDs are rejected.
+- Target 60 Hz virtual-controller state refresh (actual cadence depends on device performance). Existing controller wire protocol and media engines are preserved.
+- Preserve the previous account, entitlement, device identification and ad checks. Required ad playback, client-token exchange, existing-session takeover, and NVST are not implemented here.
+
+## Validation and known limitation
+
+Linux: all 19 reported Swift test groups passed, including the new queue/retry policy and mocked routing migration. Swift syntax parse of all source files passed. No Apple SDK build or live NVIDIA request performed. These changes fix session lifecycle bugs **after** successful allocation. They do not solve the HTTP 403 / 8A91000C rejection on the initial POST. The reason for that specific denial is still unknown. Use a supported NVIDIA client and contact NVIDIA for account/client eligibility clarification. No false age, entitlement, or advertising completion is reported.
+
+---
+
+## Previous release documentation
+
+# OpenNOW Legacy 0.5.2 — Native WebRTC laboratory
+
+This release keeps the existing NVIDIA request and entitlement logic from 0.5.1 intact (other than version labels). The new lab is independent of NVIDIA: no login, game session, screen capture, or cloud service is involved. It does not fix the HTTP 403 entitlement failure or make iOS 12 officially supported.
+
+## Build
+
+Use the existing GitHub Actions workflow **iOS legacy build**. Choose `hosted` as before, or `legacy-mac` for a compatible self-hosted Xcode 15.4 machine. Download `OpenNOWLegacy-v0.5.2-unsigned`; sign and provision the IPA for your device as before. For updates from 0.5.0 or 0.5.1, the cumulative patch can be extracted over the matching repo. Full source is available separately.
+
+## Live WebRTC lab (Windows PC and iPad)
+
+1. Install Python 3 on the PC if needed. Open CMD in the project folder and run `py -3 tools\rtc-lab\server.py` (or `python tools/rtc-lab/server.py`).
+2. Open the automatically launched page at http://127.0.0.1:8765/ on the PC using recent Chrome or Edge. Press **Start test**. It creates a standard WebRTC H.264/Opus offer with a moving synthetic pattern and low-volume tone. No microphone or screen capture is used. Wait until the page says Offer ready.
+3. On the PC, run `ipconfig` in a second CMD. Find the private IPv4 address of the network adapter that shares the iPad's Wi-Fi/LAN (for example 192.168.1.10). If prompted by Windows Firewall, allow this local test on private networks only. Do not forward the port or disable the firewall. Keep both devices on a trusted LAN.
+4. In the iPad app, open **Settings → Live WebRTC lab**. Enter the PC IPv4 address and port (example `192.168.1.10:8765`), and the 16-character code displayed in the PC browser. Tap Connect.
+5. Look for ICE OK, a growing decoded frame count, a moving image and audible quiet tone. Touch several virtual gamepad controls; the sent/echoed counts should increase. The echo count is only incremented for matching binary payloads. It is a test of the transport and encoder, not of NVIDIA's interpretation of those bytes.
+6. Tap End on the iPad, Stop on the browser, then Ctrl+C in the PC server window. Restart the browser test before reconnecting. If connection fails, report the status text. Do not share the pairing code or network addresses publicly.
+
+The test uses private IPv4 addresses only, in-memory offer/answer exchange, no redirects from the app, and no external STUN/TURN servers. The pairing code is randomly generated for each server run. Signaling is plain HTTP on a trusted LAN; it is not suitable for public-network use. WebRTC media and data use its standard encrypted transport. Client isolation, mDNS/ICE behavior, firewall restrictions, or an unavailable browser H.264 encoder can prevent the test from connecting. This is not a general-purpose remote gaming server.
+
+## Validation
+
+- 16 existing Swift regression suites plus the new LAN endpoint validation passed in Linux.
+- Swift syntax parse for all source files passed; Apple SDK type checking and iPad playback not performed.
+- Three Python HTTP integration tests passed; JavaScript syntax check passed. Actual browser WebRTC negotiation and iOS playback remain unverified.
+- NVIDIA authorization remains unchanged. The lab measures compatibility only. Provider eligibility restrictions must be respected.
+
+---
+
+## Previous release documentation
+
+# OpenNOW Legacy 0.5.1 — read-only authorization diagnostics
+
+Apply over 0.5.0. This update does not resolve or bypass 403 / 8A91000C. It adds explicit GraphQL operation names and variables, bounded error-code reporting, safer read-only fallback, membership state parsing, and more complete entitled mode display. Session entitlement and truthful provider age are unchanged. Both upstream desktop and iOS sources use a hardcoded adult age; this is not copied. The source comparison cannot establish the exact reason for NVIDIA’s denial. No live service test or Apple SDK build is available here. Use NVIDIA support for the entitlement error and verify device/account eligibility.
+
+Run `bash scripts/test.sh` and the existing GitHub Actions build.
+
+---
+
 # OpenNOW Legacy 0.5.0 — authentication, readiness and local media diagnostics
 
 ## Update and test

@@ -25,6 +25,9 @@ struct CloudTitle: Codable, Equatable {
 struct CloudFailure: LocalizedError {
     let message: String
     var status: Int? = nil
+    var safeDetails: String? = nil
+    var providerStatus: Int? = nil
+    var providerLabel: String? = nil
     var errorDescription: String? { message }
 }
 struct CloudPage {
@@ -49,19 +52,21 @@ struct CloudPage {
 }
 struct CloudAllocation {
     let id: String, status: Int, data: [String: Any]
+    var rootQueuePosition: Int? = nil
     var adsRequired: Bool {
         let nested = [data, data["sessionProgress"] as? [String: Any] ?? [:], data["progressInfo"] as? [String: Any] ?? [:]]
         return nested.contains { row in ["sessionAdsRequired", "isAdsRequired"].contains { (row[$0] as? Bool) == true || (row[$0] as? String)?.lowercased() == "true" } } || !(data["sessionAds"] as? [[String: Any]] ?? []).isEmpty || (data["opportunity"] as? [String: Any])?["queuePaused"] as? Bool == true
     }
     var queuePosition: Int? {
-        let sections = [data, data["seatSetupInfo"] as? [String:Any] ?? [:], data["sessionProgress"] as? [String:Any] ?? [:], data["progressInfo"] as? [String:Any] ?? [:]]
-        return sections.compactMap { SessionConnectionPolicy.integer($0["queuePosition"]) }.first { $0 > 0 }
+        let sections = [data["seatSetupInfo"] as? [String:Any] ?? [:], data, data["sessionProgress"] as? [String:Any] ?? [:], data["progressInfo"] as? [String:Any] ?? [:]]
+        let reported = ([rootQueuePosition] + sections.map { SessionConnectionPolicy.integer($0["queuePosition"]) }).compactMap { $0 }.first { $0 >= 0 }
+        return reported.flatMap { $0 > 0 ? $0 : nil }
     }
     var route: SessionConnectionPolicy.Route? { SessionConnectionPolicy.resolve(session: data, fallbackHost: nil) }
     var ready: Bool { [2,3].contains(status) && route != nil && !adsRequired }
     static func parse(_ json: [String: Any]) throws -> CloudAllocation {
         guard let request = json["requestStatus"] as? [String: Any], SessionConnectionPolicy.integer(request["statusCode"]) == 1, let session = json["session"] as? [String: Any], let id = session["sessionId"] as? String, !id.isEmpty, id.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0) }), let status = SessionConnectionPolicy.integer(session["status"]) else { throw CloudFailure(message: "NVIDIA did not authorize the session. Check your account, membership or region." + CloudSessionDiagnostics.details(json)) }
-        return CloudAllocation(id: id, status: status, data: session)
+        return CloudAllocation(id: id, status: status, data: session, rootQueuePosition: SessionConnectionPolicy.integer(json["queuePosition"]))
     }
 }
 // Catalog request profiles follow the supplied upstream iOS and Decky sources.
@@ -69,7 +74,7 @@ struct CloudAllocation {
 enum CloudCatalogWire {
     enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo, membership, accountInfo }
     static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
-    static let legacyAgent = "OpenNOWLegacy/0.5.0 (iOS)"
+    static let legacyAgent = "OpenNOWLegacy/0.6.0 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -96,7 +101,7 @@ enum CloudCatalogWire {
             return headers
         case .accountInfo:
             var fields = headers(.session, token: token, client: client, device: device)
-            fields["Content-Type"] = "application/json"
+            fields["Content-Type"] = "application/json; charset=utf-8"
             fields["Accept"] = "application/json, text/plain, */*"
             fields["Origin"] = "https://play.geforcenow.com"
             fields["Referer"] = "https://play.geforcenow.com/"
@@ -292,8 +297,10 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.5.0)" : ""
-                    throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.6.0)" : ""
+                    let graph = endpoint == .accountInfo ? data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String:Any] }.flatMap(AccountDiagnosticsWire.graphQLErrorSummary) : nil
+                    let provider = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String:Any] }.flatMap { $0["requestStatus"] as? [String:Any] }
+                    throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode, safeDetails: graph, providerStatus: SessionConnectionPolicy.integer(provider?["statusCode"]), providerLabel: CloudSessionDiagnostics.machineLabel(provider?["statusDescription"]))
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
                 guard let data = data, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudFailure(message: "\(stage): malformed service response.") }; return json
@@ -402,25 +409,29 @@ final class CloudAPI {
         call(URL(string: sessionBase + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: payload) { result in
             done(result.flatMap { json in Result {
                 let allocation = try CloudAllocation.parse(json)
-                self.sessionBases[allocation.id] = sessionBase
+                self.sessionBases[allocation.id] = SessionPollingPolicy.controlBase(allocation.data) ?? sessionBase
                 return allocation
             } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\n\(LaunchReadiness.summary(variant))\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
+                let authorizationNote = status == 403 ? "\nNVIDIA denied this session. Confirm device and account eligibility with NVIDIA; no automatic retry." : ""
+                return CloudFailure(message: "\(error.localizedDescription)\(authorizationNote)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\n\(LaunchReadiness.summary(variant))\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
             })
         }
     }
     // Read only; retry a rejected full query once with fewer fields, never after 401/403.
     private func readStoreConnections(done: @escaping (Result<[String:Any],Error>) -> Void) {
         let url = URL(string: "https://games.geforce.com/graphql")!
-        call(url, method: "POST", body: ["query":AccountDiagnosticsWire.accountQuery], endpoint: .accountInfo) { result in
+        call(url, method: "POST", body: AccountDiagnosticsWire.accountBody(), endpoint: .accountInfo) { result in
             let retry: Bool
             switch result {
-            case .failure(let error): retry = (error as? CloudFailure)?.status == 400
-            case .success(let json): retry = json["errors"] != nil
+            case .failure(let error):
+                let failure = error as? CloudFailure
+                let details = failure?.safeDetails ?? ""
+                retry = failure?.status == 400 && !details.contains("FORBIDDEN") && !details.contains("UNAUTHENTICATED") && !details.contains("UNAUTHORIZED")
+            case .success(let json): retry = AccountDiagnosticsWire.canRetryRead(json)
             }
             guard retry else { done(result); return }
-            self.call(url, method: "POST", body: ["query":AccountDiagnosticsWire.minimalAccountQuery], endpoint: .accountInfo, done: done)
+            self.call(url, method: "POST", body: AccountDiagnosticsWire.accountBody(minimal: true), endpoint: .accountInfo, done: done)
         }
     }
     func accountDiagnostics(done: @escaping (String) -> Void) {
@@ -455,7 +466,17 @@ final class CloudAPI {
             }
         }
     }
-    func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) { call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) } }
+    func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) {
+        call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!) { result in
+            done(result.flatMap { json in Result {
+                let allocation = try CloudAllocation.parse(json)
+                guard allocation.id == id else { throw CloudFailure(message: "Unexpected session ID in poll response.") }
+                // Do not resurrect a route removed by concurrent session cleanup.
+                if self.sessionBases[id] != nil, let next = SessionPollingPolicy.controlBase(allocation.data) { self.sessionBases[id] = next }
+                return allocation
+            } })
+        }
+    }
     func stop(_ id: String, done: @escaping (Result<[String: Any], Error>) -> Void) { call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!, method: "DELETE") { result in
         if case .success = result { self.sessionBases.removeValue(forKey: id) }; done(result)
     } }

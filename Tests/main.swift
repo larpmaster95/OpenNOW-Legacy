@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.5.0)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
+    precondition(message.contains("native iOS / WebRTC (0.6.0)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link unknown"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -365,3 +365,94 @@ precondition(CloudAllocation(id:"test",status:1,data:["queuePosition":-1]).queue
 let trace50 = ProtocolTrace(); for _ in 0..<32 { trace50.record(endpoint:.session,method:"POST",status:403,elapsed:0.123) }
 precondition(trace50.report().split(separator:"\n").count == 30 && trace50.report().contains("POST Session: HTTP 403")); trace50.clear(); precondition(trace50.report() == "No requests recorded.")
 print("PASS: queue position and bounded redacted protocol activity")
+
+let privateGraph: [String:Any] = ["errors":[["message":"private-message", "extensions":["code":"GRAPHQL_VALIDATION_FAILED"]],["message":"private-token","extensions":["code":"PRIVATE_CODE"]]]]
+precondition(AccountDiagnosticsWire.graphQLErrorSummary(privateGraph)?.contains("GRAPHQL_VALIDATION_FAILED") == true)
+precondition(AccountDiagnosticsWire.graphQLErrorSummary(privateGraph)?.contains("private") == false)
+precondition(AccountDiagnosticsWire.graphQLErrorSummary(privateGraph)?.contains("PRIVATE_CODE") == false)
+precondition(!AccountDiagnosticsWire.canRetryRead(privateGraph))
+precondition(AccountDiagnosticsWire.canRetryRead(["errors":[["extensions":["code":"GRAPHQL_VALIDATION_FAILED"]]]]))
+precondition(!AccountDiagnosticsWire.canRetryRead(["errors":[["extensions":["code":"FORBIDDEN"]]]]))
+precondition(AccountDiagnosticsWire.accountBody()["operationName"] as? String == "LegacyAccountConnections")
+precondition(AccountDiagnosticsWire.gameplayAllowed(["isGamePlayAllowed":false]) == false)
+precondition(AccountDiagnosticsWire.gameplayAllowed(["isGamePlayAllowed":true,"currentSubscriptionState":["isGamePlayAllowed":false]]) == false)
+precondition(AccountDiagnosticsWire.membershipSummary(["remainingTimeInMinutes":12.5]).contains("12.5 min"))
+print("PASS: GraphQL privacy, query envelopes, denial handling and fractional membership minutes")
+
+precondition(AccountDiagnosticsWire.membershipSummary(["remainingTimeInMinutes":true]).contains("Remaining playtime: Unknown"))
+var deniedCalls51 = 0
+testStart(sessionVariant,handler:{ _ in
+    deniedCalls51 += 1
+    return (403,["requestStatus":["statusCode":18,"statusDescription":"ENTITLEMENT_FAILURE_STATUS 8A91000C"]])
+},check:{ result in
+    guard case .failure(let error) = result else { fatalError("Denied session accepted") }
+    precondition(deniedCalls51 == 1 && error.localizedDescription.contains("8A91000C") && error.localizedDescription.contains("no automatic retry"))
+})
+print("PASS: exact entitlement rejection retained and no automatic session retry")
+
+// LAN laboratory only accepts private numeric hosts and a one-time pairing code.
+let labCode = "0123456789abcdef"
+for invalid in ["8.8.8.8", "172.32.0.1", "127.0.0.1", "192.168.0.1:0", "192.168.0.1:65536", "192.168.0.1/path", "192.168.00.1", "https://192.168.1.1", "169.254.1.1"] {
+    precondition(RTCLabEndpoint(address: invalid, code: labCode) == nil)
+}
+let lab = RTCLabEndpoint(address: "192.168.1.10:8765", code: labCode)!
+precondition(lab.base.absoluteString == "http://192.168.1.10:8765")
+precondition(lab.request()?.value(forHTTPHeaderField: "X-Lab-Code") == labCode)
+precondition(lab.request(answer: "v=0\r\n")?.httpMethod == "POST")
+precondition(lab.request(answer: "invalid") == nil)
+precondition(RTCLabEndpoint(address: "10.0.0.2", code: "short") == nil)
+let sampleOffer = try! JSONSerialization.data(withJSONObject: ["type":"offer", "sdp":"v=0\r\n"])
+precondition(RTCLabEndpoint.offer(sampleOffer) == "v=0\r\n")
+precondition(RTCLabEndpoint.offer(Data()) == nil)
+print("LAN RTC endpoint tests passed")
+
+// Kasumi/Vita-inspired session lifecycle regression cases.
+precondition(SessionPollingPolicy.waiting(0) && SessionPollingPolicy.waiting(1) && !SessionPollingPolicy.waiting(4))
+var queued60 = routeFixture; queued60["status"] = 0; queued60["queuePosition"] = 50; queued60["seatSetupInfo"] = ["queuePosition":45]
+let parsed60 = try CloudAllocation.parse(["requestStatus":["statusCode":1], "session":queued60, "queuePosition":42])
+precondition(parsed60.status == 0 && !parsed60.ready && parsed60.queuePosition == 42)
+precondition(CloudAllocation(id:"t",status:0,data:queued60).queuePosition == 45)
+var recovery60 = SessionPollingPolicy()
+let busy60 = CloudFailure(message:"busy",status:503)
+for expected in [2,4,8,15,15,15,15,15,15,15,15,15] { precondition(recovery60.retryDelay(for:busy60) == Double(expected)) }
+precondition(recovery60.retryDelay(for:busy60) == nil)
+recovery60.reset()
+precondition(recovery60.retryDelay(for:URLError(.networkConnectionLost)) == 2)
+precondition(recovery60.retryDelay(for:CloudFailure(message:"denied",status:403,providerStatus:18)) == nil)
+precondition(recovery60.retryDelay(for:CloudFailure(message:"denied",status:503,providerStatus:18,providerLabel:"ENTITLEMENT_FAILURE_STATUS 8A91000C")) == nil)
+precondition(recovery60.retryDelay(for:URLError(.serverCertificateUntrusted)) == nil)
+precondition(SessionPollingPolicy.controlBase(["sessionControlInfo":["ip":["rig.cloudmatchbeta.nvidiagrid.net"]]]) == "https://rig.cloudmatchbeta.nvidiagrid.net")
+for invalid in ["1.2.3.4","cloudmatchbeta.nvidiagrid.net.example.org","evil@example.org","https://rig.cloudmatchbeta.nvidiagrid.net","a..cloudmatchbeta.nvidiagrid.net"] {
+    precondition(SessionPollingPolicy.controlBase(["sessionControlInfo":["ip":invalid]]) == nil)
+}
+print("PASS: queue status zero, queue position priority, bounded read recovery, permanent denial and safe control hostname")
+
+// Verify that session routing changes only when a successful response identifies
+// the same session and a valid NVIDIA control hostname.
+let migrationConfig = URLSessionConfiguration.ephemeral
+migrationConfig.protocolClasses = [CatalogStub.self]
+let migrationHTTP = URLSession(configuration:migrationConfig)
+let migrationAPI = CloudAPI(LegacyTokens(accessToken:"fixture",idToken:"fixture",expiresAt:Date().addingTimeInterval(100)),device:"fixture",http:migrationHTTP)
+var migrationCalls = [String](), migrationDone = false
+CatalogStub.handler = { request in
+    let path = request.url!.path, host = request.url!.host!, method = request.httpMethod!
+    if path == "/userinfo" || path == "/graphql" { return (200,[:]) }
+    migrationCalls.append(method + " " + host)
+    if method == "DELETE" { return (204,[:]) }
+    var session = routeFixture
+    session["status"] = 0
+    session["sessionControlInfo"] = ["ip":method == "POST" ? "first.cloudmatchbeta.nvidiagrid.net" : "second.cloudmatchbeta.nvidiagrid.net"]
+    return (200,["requestStatus":["statusCode":1],"session":session])
+}
+migrationAPI.start(sessionGame,variant:sessionVariant,profile:profile) { result in
+    let initial = try! result.get()
+    migrationAPI.poll(initial.id) { result in
+        precondition((try! result.get()).id == initial.id)
+        migrationAPI.stop(initial.id) { result in _ = try! result.get(); migrationDone = true }
+    }
+}
+let migrationDeadline = Date().addingTimeInterval(5)
+while !migrationDone && Date() < migrationDeadline { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+precondition(migrationDone && migrationCalls == ["POST prod.cloudmatchbeta.nvidiagrid.net","GET first.cloudmatchbeta.nvidiagrid.net","DELETE second.cloudmatchbeta.nvidiagrid.net"])
+migrationHTTP.invalidateAndCancel()
+print("PASS: mocked allocation, control migration, queue poll and cleanup")
