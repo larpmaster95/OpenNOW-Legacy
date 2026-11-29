@@ -498,6 +498,12 @@ let noClientLifetime = try AuthLifecycle.merge(["access_token":"new", "expires_i
 precondition(noClientLifetime.clientTokenExpiresAt == nil)
 let clockResponse = HTTPURLResponse(url:URL(string:"https://login.nvidia.com/token")!,statusCode:200,httpVersion:nil,headerFields:["Date":"Thu, 01 Jan 1970 00:16:40 GMT"])!
 try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(300))
+let lowercaseClockResponse = HTTPURLResponse(url:URL(string:"https://login.nvidia.com/token")!,statusCode:200,httpVersion:nil,headerFields:["dAtE":"Thu, 01 Jan 1970 00:16:40 GMT"])!
+do { try AuthLifecycle.checkClock(lowercaseClockResponse,now:now.addingTimeInterval(301)); fatalError("case-insensitive Date header not checked") } catch LoginError.clockSkew(let seconds) { precondition(seconds == 301) }
+let missingClockResponse = HTTPURLResponse(url:URL(string:"https://login.nvidia.com/token")!,statusCode:200,httpVersion:nil,headerFields:[:])!
+try AuthLifecycle.checkClock(missingClockResponse,now:now.addingTimeInterval(301))
+let invalidClockResponse = HTTPURLResponse(url:URL(string:"https://login.nvidia.com/token")!,statusCode:200,httpVersion:nil,headerFields:["Date":"invalid"])!
+try AuthLifecycle.checkClock(invalidClockResponse,now:now.addingTimeInterval(301))
 do { try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(301)); fatalError("clock skew accepted") } catch LoginError.clockSkew(let seconds) { precondition(seconds == 301) }
 do { try AuthLifecycle.checkClock(clockResponse,now:now.addingTimeInterval(-301)); fatalError("negative clock skew accepted") } catch LoginError.clockSkew(let seconds) { precondition(seconds == -301) }
 print("PASS: independent ID expiry, ten-minute renewal window, provider-issued client credential metadata, clock skew boundaries")

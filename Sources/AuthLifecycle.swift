@@ -34,7 +34,12 @@ enum AuthLifecycle {
         return remaining <= 0 ? "provider supplied; expired" : remaining <= 300 ? "provider supplied; expires within 5 minutes" : "provider supplied; not near expiry"
     }
     static func checkClock(_ response: HTTPURLResponse, now: Date = Date()) throws {
-        guard let header = response.value(forHTTPHeaderField: "Date") else { return }
+        // HTTPURLResponse.value(forHTTPHeaderField:) requires iOS 13.
+        // HTTP field names are case-insensitive; allHeaderFields works on iOS 12.
+        guard let header = response.allHeaderFields.first(where: { field in
+            guard let name = field.key.base as? String else { return false }
+            return name.caseInsensitiveCompare("Date") == .orderedSame
+        })?.value as? String else { return }
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
         guard let date = formatter.date(from: header) else { return }
