@@ -26,15 +26,23 @@ enum SessionConnectionPolicy {
 
     static func resolve(session: [String: Any], fallbackHost: String?) -> Route? {
         let connections = (session["connectionInfo"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-        let candidates = connections.filter { !isNative($0) }
-            + connections.filter { integer($0["usage"]) == 14 }
-            + connections.filter { integer($0["usage"]) == 16 }
-        for connection in candidates {
-            guard [14, 16].contains(integer(connection["usage"]) ?? -1),
-                  let route = route(connection, fallbackHost: fallbackHost) else { continue }
-            return route
+        // Preserve the already-working WebRTC path. Only if no explicit WebRTC route
+        // is present do we use upstream's native control endpoint discovery.
+        for connection in connections where integer(connection["usage"]) == 14 && !isNative(connection) {
+            if let route = route(connection, fallbackHost: fallbackHost) { return route }
         }
-        // An empty/partial poll must not synthesize a WebRTC route over a native allocation.
+        let host = normalizedEndpointHost(from: fallbackHost)
+            ?? normalizedEndpointHost(from: session["serverIp"])
+            ?? normalizedEndpointHost(from: (session["sessionControlInfo"] as? [String:Any])?["ip"])
+        let endpoints = NvstRtspEndpoints.collect(connections: connections, fallbackHost: host, allowsAssumedControlPort: false)
+        for endpoint in endpoints {
+            if let route = nativeRoute(["resourcePath": endpoint], fallbackHost: host) { return route }
+        }
+        // Some tagged native entries omit their port. The native branch is only chosen
+        // after an explicit provider transport indication, never on an empty poll.
+        for connection in connections where integer(connection["usage"]) == 16 && !((connection["resourcePath"] as? String ?? "").contains("://")) {
+            if let route = nativeRoute(connection, fallbackHost: host) { return route }
+        }
         return nil
     }
 
@@ -61,6 +69,7 @@ enum SessionConnectionPolicy {
 
     private static func route(_ connection: [String: Any], fallbackHost: String?) -> Route? {
         let native = isNative(connection)
+        if native { return nativeRoute(connection, fallbackHost: fallbackHost) }
         let resource = (connection["resourcePath"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "/nvst/"
         var components: URLComponents
@@ -68,11 +77,6 @@ enum SessionConnectionPolicy {
             guard let parsed = URLComponents(string: resource),
                   ["wss", "https", "rtsp", "rtsps"].contains(parsed.scheme?.lowercased() ?? "") else { return nil }
             components = parsed
-            if ["rtsp", "rtsps"].contains(parsed.scheme?.lowercased() ?? "") {
-                components.port = 443
-                components.path = "/nvst/"
-                components.query = nil
-            }
         } else {
             guard resource.hasPrefix("/"), !resource.hasPrefix("//"),
                   let host = normalizedEndpointHost(from: connection["ip"]) ?? normalizedEndpointHost(from: fallbackHost),
@@ -94,6 +98,25 @@ enum SessionConnectionPolicy {
             .flatMap { ["0.0.0.0", "::"].contains($0) ? nil : $0 } ?? host
         return Route(allocationHost: allocationHost, server: "\(authority):\(components.port ?? 443)", url: url.absoluteString,
                      requiresNativeTransport: native)
+    }
+
+    // Unlike WebRTC, native RTSP carries control on its advertised port, usually 322.
+    // Never convert a native endpoint to /nvst/ on port 443.
+    private static func nativeRoute(_ connection: [String: Any], fallbackHost: String?) -> Route? {
+        let raw = (connection["resourcePath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = URLComponents(string: raw)
+        let absolute = raw.contains("://")
+        if absolute {
+            guard let p = parsed, ["rtsp", "rtsps"].contains(p.scheme?.lowercased() ?? ""),
+                  p.user == nil, p.password == nil, p.query == nil, p.fragment == nil else { return nil }
+        }
+        let host = absolute ? normalizedEndpointHost(from: parsed?.host) : normalizedEndpointHost(from: connection["ip"]) ?? normalizedEndpointHost(from: fallbackHost)
+        guard let host = host, !["0.0.0.0", "::", "[::]"].contains(host) else { return nil }
+        let port = absolute ? (parsed?.port ?? Int(NvstRtspEndpoints.defaultControlPort)) : (integer(connection["port"]) ?? Int(NvstRtspEndpoints.defaultControlPort))
+        guard (1...65535).contains(port) else { return nil }
+        let authority = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let endpoint = "rtsps://\(authority):\(port)"
+        return Route(allocationHost: host, server: "\(authority):\(port)", url: endpoint, requiresNativeTransport: true)
     }
 
     // Current upstream signaling schema; preserve the actual app identity.

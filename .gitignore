@@ -3,3 +3,8 @@ build/
 dist/
 *.xcodeproj/
 *.xcuserstate
+
+Build/
+Frameworks/OpenSSL.xcframework/
+Frameworks/usrsctp.xcframework/
+Frameworks/LegacyOpus.xcframework/

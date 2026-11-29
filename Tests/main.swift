@@ -538,3 +538,78 @@ precondition(modernQuery.contains(URLQueryItem(name:"version",value:"3.0")))
 let modernPeer = SessionConnectionPolicy.peerInfo(ack:1,peerID:0,peerName:"local",width:1280,height:720,appVersion:"0.6.2")["peer_info"] as! [String:Any]
 precondition(modernPeer["peer_role"] as? Int == 1 && modernPeer["version"] as? Int == 3 && modernPeer["signalingVersion"] as? String == "3.0" && modernPeer["browser"] as? String == "OpenNOW Legacy")
 print("PASS: upstream signaling v3 URL and peer message schema")
+
+// NVST control-plane regression fixtures, based on upstream RTSP and GS packet tests.
+let nativeFixture: [String:Any] = ["sessionId":"seat-test","status":2,"connectionInfo":[["usage":16,"resourcePath":"rtsps://seat.example.org:322"]]]
+let nativeSeat = try CloudAllocation.parse(["requestStatus":["statusCode":1],"session":nativeFixture])
+precondition(nativeSeat.ready && nativeSeat.route?.requiresNativeTransport == true)
+precondition(nativeSeat.route?.url == "rtsps://seat.example.org:322")
+let alternateNative = SessionConnectionPolicy.resolve(session:["connectionInfo":[["usage":2,"resourcePath":"rtsps://seat.example.org:48322"]]],fallbackHost:nil)
+precondition(alternateNative?.url == "rtsps://seat.example.org:48322")
+precondition(SessionConnectionPolicy.resolve(session:["connectionInfo":[["usage":16,"ip":"seat.example.org","port":322]]],fallbackHost:nil)?.url == "rtsps://seat.example.org:322")
+precondition(SessionConnectionPolicy.resolve(session:["connectionInfo":[["usage":16,"resourcePath":"rtsps://user@seat.example.org:322"]]],fallbackHost:nil) == nil)
+precondition(SessionConnectionPolicy.resolve(session:["connectionInfo":[]],fallbackHost:nil) == nil)
+print("PASS: NVST endpoint routing preserves advertised RTSP ports; no fabricated empty-poll routes")
+
+let fixtureKey = "dGhlIHNhbXBsZSBub25jZQ=="
+precondition(NvstWebSocketUpgrade.expectedAccept(for: fixtureKey) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+let nativeTarget = NvstRtspEndpoints.Target(host:"seat.example.org",port:322)
+func nativeExchange() throws -> LegacyNvstControlExchange { try LegacyNvstControlExchange(target:nativeTarget,sessionID:"seat-test",key:fixtureKey) }
+func serverFrame(_ data: Data, opcode: UInt8 = 1, final: Bool = true) -> Data {
+    var w = NvstByteWriter(); w.u8((final ? 0x80 : 0) | opcode)
+    if data.count < 126 { w.u8(UInt8(data.count)) } else { w.u8(126); w.u16BE(UInt16(data.count)) }
+    w.bytes(data); return w.data
+}
+func unmaskRequest(_ data: Data) throws -> String {
+    var r = NvstWebSocketFrameReader(); let messages = try r.push(data)
+    return String(data:messages.first ?? Data(),encoding:.utf8) ?? ""
+}
+func rtspReply(_ sequence: Int, status: Int = 200, headers: String = "", body: String = "") -> Data {
+    serverFrame(Data("RTSP/1.0 \(status) Test\r\nCSeq: \(sequence)\r\n\(headers)Content-Length: \(body.utf8.count)\r\n\r\n\(body)".utf8))
+}
+let upgradeResponse = Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n".utf8)
+let ex = try nativeExchange()
+let upgradeRequest = String(data:ex.initialRequest(),encoding:.utf8)!
+precondition(upgradeRequest.hasPrefix("GET /rtsp HTTP/1.1\r\n"))
+precondition(upgradeRequest.contains("Host: seat.example.org:322\r\n") && upgradeRequest.contains("x-nv-sessionid: seat-test\r\n"))
+let upgradePart = try ex.ingest(Data(upgradeResponse.prefix(20))); precondition(upgradePart.writes.isEmpty)
+let optionsOut = try ex.ingest(Data(upgradeResponse.dropFirst(20))); precondition(optionsOut.writes.count == 1)
+let optionsRequest = try unmaskRequest(optionsOut.writes[0]); precondition(optionsRequest.hasPrefix("OPTIONS rtsps://seat.example.org:322 RTSP/1.0\r\n") && optionsRequest.contains("CSeq: 1\r\n"))
+let describeOut = try ex.ingest(rtspReply(1)); precondition(describeOut.writes.count == 1)
+let describeRequest = try unmaskRequest(describeOut.writes[0]); precondition(describeRequest.hasPrefix("DESCRIBE ") && describeRequest.contains("x-nv-abtesting: 2\r\n") && describeRequest.contains("CSeq: 2\r\n"))
+let syntheticOffer = "v=0\r\na=x-nv-general.nativeRtcOnBundlePort:1\r\na=x-nv-general.dtlsFingerprint:fake-fingerprint\r\na=ice-ufrag:fake\r\na=ice-pwd:private-test-credential\r\nm=video 0 RTP/AVP 96\r\na=control:streamid=video/0\r\nm=audio 0 RTP/AVP 111\r\na=control:streamid=audio/0\r\nm=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\na=control:streamid=control/0\r\n"
+let descReply = rtspReply(2,headers:"Session: private-session;timeout=60\r\n",body:syntheticOffer)
+let descPartial = try ex.ingest(Data(descReply.prefix(10))); precondition(descPartial.report == nil)
+let done = try ex.ingest(Data(descReply.dropFirst(10)))
+precondition(done.report?.bundle == true && done.report?.ice == true && done.report?.dtlsFingerprint == true && ex.phase == .done)
+precondition(done.report?.text.contains("private-") == false && done.report?.text.contains("fake-") == false)
+precondition(done.writes.isEmpty) // No pretend SETUP or PLAY.
+print("PASS: actual upstream-shaped upgrade, OPTIONS and DESCRIBE, split network messages and redacted report")
+
+let deniedExchange = try nativeExchange()
+do { _ = try deniedExchange.ingest(Data("HTTP/1.1 403 Forbidden\r\n\r\n".utf8)); preconditionFailure("must reject denied upgrade") } catch LegacyNvstControlExchange.Failure.badUpgrade(403) {}
+let wrongAccept = try nativeExchange()
+do { _ = try wrongAccept.ingest(Data("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: wrong\r\n\r\n".utf8)); preconditionFailure("must validate upgrade") } catch LegacyNvstControlExchange.Failure.badAccept {}
+let wrongSequence = try nativeExchange(); _ = try wrongSequence.ingest(upgradeResponse)
+do { _ = try wrongSequence.ingest(rtspReply(5)); preconditionFailure("must reject unrelated CSeq") } catch LegacyNvstControlExchange.Failure.invalidSequence {}
+let incompleteOffer = try nativeExchange(); _ = try incompleteOffer.ingest(upgradeResponse); _ = try incompleteOffer.ingest(rtspReply(1))
+do { _ = try incompleteOffer.ingest(rtspReply(2,body:"v=0\r\n")); preconditionFailure("must not accept incomplete SDP") } catch LegacyNvstControlExchange.Failure.incompleteOffer {}
+var fragmentedReader = NvstWebSocketFrameReader()
+let firstFragment = try fragmentedReader.push(serverFrame(Data("abc".utf8),final:false)); precondition(firstFragment.isEmpty)
+let pingFragment = try fragmentedReader.push(serverFrame(Data([1]),opcode:9)); precondition(pingFragment.isEmpty && fragmentedReader.takePings() == [Data([1])])
+let lastFragment = try fragmentedReader.push(serverFrame(Data("def".utf8),opcode:0)); precondition(lastFragment == [Data("abcdef".utf8)])
+print("PASS: RTSP permission failure, malformed upgrade, wrong sequence, missing SDP and fragmented WebSocket frames")
+
+func gsFixture(_ seq: UInt16, frame: UInt32, flags: UInt8, media: [UInt8]) -> Data {
+    var w = NvstByteWriter(); w.u8(0x90); w.u8(0xe0); w.u16BE(seq); w.u32BE(0x01020304); w.u32BE(0x11223344)
+    w.u16BE(0x4753); w.u16BE(4); w.u32LE(UInt32(seq)<<8); w.u32LE(frame); w.u32LE(UInt32(flags)); w.u32LE(0); w.bytes(media); return w.data
+}
+let assembler = NvstFrameReassembler()
+let gsStart = try NvstVideoPacketParser.parse(gsFixture(10,frame:100,flags:5,media:[1,0,0,2,0,0,0,1,0x65]))
+let gsMiddle = try NvstVideoPacketParser.parse(gsFixture(11,frame:100,flags:1,media:[0x10,0x20]))
+let gsEnd = try NvstVideoPacketParser.parse(gsFixture(12,frame:100,flags:3,media:[0x80,0x90]))
+let gsA = try assembler.push(gsStart); let gsB = try assembler.push(gsMiddle); let gsC = try assembler.push(gsEnd)
+precondition(gsA == nil && gsB == nil && gsC?.bytes == Data([0,0,0,1,0x65,0x10,0x20,0x80,0x90]) && gsC?.isKeyframe == true)
+_ = try assembler.push(gsStart)
+do { _ = try assembler.push(gsEnd); preconditionFailure("must drop incomplete access unit") } catch NvstReassemblyDrop.sequenceGap(expected:11,received:12,frameIndex:100) {}
+print("PASS: upstream Mjolnir packet parse, Annex-B H.264 reassembly and loss rejection (plaintext fixtures)")

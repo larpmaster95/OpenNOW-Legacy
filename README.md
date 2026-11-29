@@ -1,3 +1,11 @@
+# V0.7.1 native NVST candidate
+
+**Read [README-0.7.1.md](README-0.7.1.md) first for the current implementation, build requirements and unverified areas.** Older notes below are retained as project history.
+
+# V0.7.0 NVST control-plane preview
+
+See [README-0.7.0.md](README-0.7.0.md) for current scope, tests and build instructions. **Native media playback is not implemented yet.** The following is the historical development README.
+
 # OpenNOW Legacy 0.6.2 — Auth expiry and WebRTC signaling parity
 
 Use this complete source archive (including Frameworks and .github), replacing the previous version's tracked project files. Run `iOS legacy build` and download `OpenNOWLegacy-v0.6.2-unsigned`; sign using your normal supported workflow. See README-0.6.2.md for details.

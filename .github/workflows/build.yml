@@ -13,7 +13,7 @@ on:
 jobs:
   build:
     runs-on: ${{ inputs.runner == 'legacy-mac' && 'self-hosted' || 'macos-15' }}
-    timeout-minutes: 35
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
@@ -30,9 +30,13 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
       - run: xcodebuild -version
       - run: command -v xcodegen || brew install xcodegen
+      - run: command -v cmake || brew install cmake
       - run: bash scripts/test.sh
+      - run: brew list --versions openssl@3 opus >/dev/null || brew install openssl@3 opus
+      - run: bash scripts/test-nvst.sh
+      - run: bash scripts/test-opus.sh
       - run: bash scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenNOWLegacy-v0.6.2-unsigned
+          name: OpenNOWLegacy-v0.7.1-unsigned
           path: dist/OpenNOWLegacy-unsigned.ipa

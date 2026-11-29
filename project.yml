@@ -16,13 +16,19 @@ targets:
     platform: iOS
     sources:
       - path: Sources
-        excludes: [LegacyTestClip.mp4]
+        excludes: [LegacyTestClip.mp4, NVST/LegacyNvstControlProbe.swift]
       - path: Sources/LegacyTestClip.mp4
         buildPhase: resources
     dependencies:
       - framework: Frameworks/WebRTC.xcframework
         embed: true
         codeSign: false
+      - framework: Frameworks/OpenSSL.xcframework
+        embed: false
+      - framework: Frameworks/usrsctp.xcframework
+        embed: false
+      - framework: Frameworks/LegacyOpus.xcframework
+        embed: false
       - package: Starscream
     settings:
       base:
@@ -32,6 +38,7 @@ targets:
         TARGETED_DEVICE_FAMILY: '1,2'
         SUPPORTS_MACCATALYST: NO
         ARCHS: arm64
+        HEADER_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/Frameworks/OpenSSL.xcframework/ios-arm64/OpenSSL.framework/Headers"]
         LD_RUNPATH_SEARCH_PATHS: '$(inherited) @executable_path/Frameworks'
     scheme:
       gatherCoverageData: false

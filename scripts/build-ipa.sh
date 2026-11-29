@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 scripts/build-native-protocol-libs.py
 xcodegen generate
 xcodebuild -project OpenNOWLegacy.xcodeproj -scheme OpenNOWLegacy -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build IPHONEOS_DEPLOYMENT_TARGET=12.0 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 app=build/Build/Products/Release-iphoneos/OpenNOWLegacy.app
