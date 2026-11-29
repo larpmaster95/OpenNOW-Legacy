@@ -62,7 +62,7 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true); let game = shown[indexPath.row]
         let variants = game.variants.map { variant in
-            "\(variant.store) • ID \(variant.id) • Library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown")"
+            "\(variant.store) • ID \(variant.id) • Library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown")\n\(LaunchReadiness.summary(variant))"
         }.joined(separator: "\n")
         let details = "Catalog state: \(AccountDiagnosticsWire.label(game.state) ?? "unknown")\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "not reported")\n" + variants
         let alert = UIAlertController(title: game.title, message: String(game.description.prefix(220)) + "\n\n" + details, preferredStyle: .alert)

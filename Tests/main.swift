@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.4.8)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
+    precondition(message.contains("native iOS / WebRTC (0.4.9)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -317,3 +317,15 @@ precondition(calls47 == ["/userinfo","/graphql","/graphql","/v2/serverInfo","/v4
 precondition(report47?.contains("Gameplay allowed: No") == true && report47?.contains("STEAM: reported") == true && report47?.contains("PRIVATE-") == false)
 http47.invalidateAndCancel()
 print("PASS: separate library and store connection, scope reporting, membership read-only requests and redacted diagnostic report")
+
+let readinessVariant = LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"MANUAL",availability:"AVAILABLE",librarySelected:true)
+precondition(LaunchReadiness.restriction(readinessVariant) == nil)
+precondition(LaunchReadiness.restriction(LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"NOT_OWNED")) != nil)
+precondition(LaunchReadiness.restriction(LaunchVariant(id:"1234",store:"STEAM",librarySelected:false)) != nil)
+precondition(LaunchReadiness.restriction(LaunchVariant(id:"1234",store:"STEAM",availability:"PATCHING")) != nil)
+precondition(LaunchReadiness.restriction(LaunchVariant(id:"1234",store:"STEAM",availability:"SERVER_MAINTENANCE")) != nil)
+precondition(LaunchReadiness.restriction(LaunchVariant(id:"1234",store:"STEAM",playStatus:"NOT_PLAYABLE")) != nil)
+precondition(LaunchReadiness.summary(readinessVariant).contains("Selected in library: yes"))
+precondition(LaunchReadiness.summary(LaunchVariant(id:"1234",store:"STEAM")).contains("Selected in library: unknown"))
+precondition(AccountDiagnosticsWire.membershipSummary([:]).contains("state absent"))
+print("PASS: provider variant readiness and selection diagnostics")

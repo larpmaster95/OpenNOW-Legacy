@@ -60,7 +60,8 @@ enum AccountDiagnosticsWire {
             guard row["isEntitled"] as? Bool == true, let w = SessionConnectionPolicy.integer(row["widthInPixels"]), let h = SessionConnectionPolicy.integer(row["heightInPixels"]), let f = SessionConnectionPolicy.integer(row["framesPerSecond"]), (1...16384).contains(w), (1...16384).contains(h), (1...1000).contains(f) else { return nil }; return "\(w)×\(h) @ \(f) FPS"
         }
         let remaining = SessionConnectionPolicy.integer(json["remainingTimeInMinutes"]).flatMap { (0...10000000).contains($0) ? "\($0) min" : nil } ?? "Unknown"
-        return "Membership: \(label(json["membershipTier"]) ?? "Unknown")\nSubscription state: \(label(state["state"]) ?? "Unknown")\nGameplay allowed: \(allowed)\nRemaining playtime: \(remaining)\nEntitled video modes: \(resolutions.isEmpty ? "Not reported" : Array(Set(resolutions)).sorted().prefix(20).joined(separator: ", "))"
+        let shape = "Membership fields: state \(json["currentSubscriptionState"] == nil ? "absent" : "present") • remaining time \(json["remainingTimeInMinutes"] == nil ? "absent" : "present")"
+        return "\(shape)\nMembership: \(label(json["membershipTier"]) ?? "Unknown")\nSubscription state: \(label(state["state"]) ?? "Unknown")\nGameplay allowed: \(allowed)\nRemaining playtime: \(remaining)\nEntitled video modes: \(resolutions.isEmpty ? "Not reported" : Array(Set(resolutions)).sorted().prefix(20).joined(separator: ", "))"
     }
     static func requestFailure(_ error: Error) -> String {
         if let status = (error as? CloudFailure)?.status { return "HTTP \(status)" }

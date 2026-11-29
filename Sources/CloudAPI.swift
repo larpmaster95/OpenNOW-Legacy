@@ -7,6 +7,8 @@ struct LaunchVariant: Codable, Equatable {
     let id: String, store: String
     var libraryStatus: String? = nil
     var availability: String? = nil
+    var librarySelected: Bool? = nil
+    var playStatus: String? = nil
     var inLibrary: Bool? {
         switch libraryStatus { case "MANUAL", "PLATFORM_SYNC", "IN_LIBRARY": return true; case "NOT_OWNED": return false; default: return nil }
     }
@@ -36,7 +38,7 @@ struct CloudPage {
             let options = (item["variants"] as? [[String: Any]] ?? []).compactMap { variant -> LaunchVariant? in
                 guard let id = CloudCatalogWire.identifier(variant["id"]), let n = Int(id), n > 0 else { return nil }
                 let vg = variant["gfn"] as? [String:Any] ?? [:]
-                return LaunchVariant(id: id, store: variant["appStore"] as? String ?? "Auto", libraryStatus: (vg["library"] as? [String:Any])?["status"] as? String, availability: vg["status"] as? String)
+                return LaunchVariant(id: id, store: variant["appStore"] as? String ?? "Auto", libraryStatus: (vg["library"] as? [String:Any])?["status"] as? String, availability: vg["status"] as? String, librarySelected: (vg["library"] as? [String:Any])?["selected"] as? Bool, playStatus: (vg["library"] as? [String:Any])?["playStatus"] as? String)
             }
             return CloudTitle(id: id, title: title, publisher: item["publisherName"] as? String ?? "", description: item["shortDescription"] as? String ?? "", image: (images["GAME_BOX_ART"] ?? images["TV_BANNER"] ?? images["HERO_IMAGE"]) as? String, variants: options, state: gfn["playabilityState"] as? String, minimumTier: gfn["minimumMembershipTierLabel"] as? String)
         }
@@ -186,6 +188,23 @@ struct CloudLaunchFacts {
     }
     var diagnostic: String { "Account metadata: age \(age == nil ? "not provided" : "provider supplied") • store link \(linked == nil ? "unknown" : (linked == true ? "linked" : "not linked"))" }
 }
+// Only block explicit provider denials. Unknown metadata stays unknown.
+enum LaunchReadiness {
+    static func restriction(_ variant: LaunchVariant) -> String? {
+        if variant.libraryStatus == "NOT_OWNED" { return "NVIDIA reports that this store version is not owned. Check your library in the official client." }
+        if variant.librarySelected == false { return "This store version is not selected in your NVIDIA library. Choose the version in the official client, then refresh." }
+        if variant.playStatus == "NOT_PLAYABLE" { return "NVIDIA reports that this store version is not playable." }
+        switch variant.availability {
+        case "PATCHING": return "This store version is being patched. Try again later."
+        case "SERVER_MAINTENANCE": return "This store version is under maintenance. Try again later."
+        default: return nil
+        }
+    }
+    static func summary(_ variant: LaunchVariant) -> String {
+        let selection = variant.librarySelected.map { $0 ? "yes" : "no" } ?? "unknown"
+        return "Variant availability: \(AccountDiagnosticsWire.label(variant.availability) ?? "unknown") • Selected in library: \(selection) • Variant play status: \(AccountDiagnosticsWire.label(variant.playStatus) ?? "unknown")"
+    }
+}
 enum CloudSessionWire {
     static func body(_ game: CloudTitle, variant: LaunchVariant, profile: StreamVideoProfile, device: String, facts: CloudLaunchFacts = CloudLaunchFacts()) throws -> [String:Any] {
         guard let appId = Int64(variant.id), appId > 0, game.variants.contains(variant) else { throw CloudFailure(message: "Invalid NVIDIA launch variant.") }
@@ -284,7 +303,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.8)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.9)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -333,13 +352,13 @@ final class CloudAPI {
           apps(vpcId: $vpcId, language: "en_US", orderBy: $sort, first: 250, after: $cursor, filters: $filters) {
             pageInfo { hasNextPage endCursor totalCount }
             items { id title shortDescription publisherName images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
-              variants { id appStore gfn { status library { status } } } gfn { playabilityState minimumMembershipTierLabel } }
+              variants { id appStore gfn { status library { status selected } } } gfn { playabilityState minimumMembershipTierLabel } }
           }
         }
         """
         let variables: [String:Any] = publicCatalog ? ["vpcId":vpc,"locale":"en_US","first":250,"after":cursor] : ["vpcId":vpc,"cursor":cursor,"filters":[String:Any](),"sort":"itemMetadata.relevance:DESC,sortName:ASC"]
         let url = URL(string: publicCatalog ? "https://public.games.geforce.com/graphql" : "https://games.geforce.com/graphql")!
-        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : (rich ? query : query.replacingOccurrences(of: "variants { id appStore gfn { status library { status } } } gfn { playabilityState minimumMembershipTierLabel }", with: "variants { id appStore } gfn { playabilityState }")),"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
+        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : (rich ? query : query.replacingOccurrences(of: "variants { id appStore gfn { status library { status selected } } } gfn { playabilityState minimumMembershipTierLabel }", with: "variants { id appStore } gfn { playabilityState }")),"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
             do {
                 let raw = try result.get()
                 if !publicCatalog && rich && raw["errors"] != nil {
@@ -359,6 +378,7 @@ final class CloudAPI {
         if let state = game.state, state != "PLAYABLE" {
             done(.failure(CloudFailure(message: "NVIDIA catalog does not confirm this game is playable (\(AccountDiagnosticsWire.label(state) ?? "unknown")). Check availability and membership in the official client."))); return
         }
+        if let reason = LaunchReadiness.restriction(variant) { done(.failure(CloudFailure(message: reason + "\n" + LaunchReadiness.summary(variant)))); return }
         let sessionBase = selectedRegion?.base ?? base
         let regionName = regionLabel
         // Resolve facts once per launch; never guess if provider does not return them.
@@ -394,7 +414,7 @@ final class CloudAPI {
                 return allocation
             } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\n\(LaunchReadiness.summary(variant))\nMinimum tier: \(AccountDiagnosticsWire.label(game.minimumTier) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
             })
         }
     }

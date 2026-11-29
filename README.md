@@ -1,3 +1,7 @@
+# V0.4.9 launch readiness review
+
+Adds selected-variant metadata and explicit provider denial checks, and reports missing subscription fields. Does not modify the session request identity, account information, or transport, and does not resolve or bypass HTTP 403. The existing build workflow remains in use. Live provider access and Apple SDK compilation are untested.
+
 # V0.4.8 storefront read-only hotfix
 
 Adds GraphQL Origin/Referer and Accept headers while retaining the iOS device identity. Requests fewer private account fields and falls back once to a minimal read-only query on HTTP 400 or GraphQL errors. Does not retry a denied session or alter session allocation, account age, membership, ownership, device identity or provider authorization. HTTP 403 remains unresolved. Local tests use simulated responses, not a live NVIDIA session.
