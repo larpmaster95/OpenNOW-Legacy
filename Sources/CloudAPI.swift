@@ -64,7 +64,7 @@ enum CloudCatalogWire {
     static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
         switch endpoint {
         case .publicInfo, .publicCatalog:
-            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.2 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.3 (iOS)"]
         case .serverInfo, .authenticated:
             var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
             if endpoint == .authenticated {
@@ -156,6 +156,25 @@ enum CloudSessionWire {
         return ["sessionRequestData":data]
     }
 }
+// Use only HTTPS CloudMatch locations returned by authenticated provider discovery.
+struct CloudRegion: Equatable {
+    let name: String
+    let base: String
+    static func parse(_ json: [String:Any]) -> [CloudRegion] {
+        var seen = Set<String>()
+        return (json["metaData"] as? [[String:Any]] ?? []).compactMap { item -> CloudRegion? in
+            guard let name = item["key"] as? String, !name.isEmpty, !name.lowercased().hasPrefix("gfn-"),
+                  let raw = item["value"] as? String, let url = URLComponents(string: raw),
+                  url.scheme?.lowercased() == "https", let host = url.host?.lowercased(),
+                  url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+                  url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/",
+                  ["cloudmatchbeta.nvidiagrid.net", "cloudmatch.nvidiagrid.net"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return nil }
+            let base = "https://" + host
+            guard seen.insert(base).inserted else { return nil }
+            return CloudRegion(name: name, base: base)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
 final class CloudAPI {
     private let token: String
     private let http: URLSession
@@ -163,6 +182,26 @@ final class CloudAPI {
     private let client = UUID().uuidString
     private let device: String
     private let base = "https://prod.cloudmatchbeta.nvidiagrid.net"
+    private(set) var regions = [CloudRegion]()
+    private(set) var selectedRegion: CloudRegion?
+    private var sessionBases = [String:String]()
+    var regionLabel: String { selectedRegion?.name ?? "Automatic" }
+    func selectRegion(_ region: CloudRegion?) {
+        if let region = region { guard regions.contains(region) else { return } }
+        selectedRegion = region
+    }
+    func discoverRegions(done: @escaping (Result<[CloudRegion],Error>) -> Void) {
+        call(URL(string: base + "/v2/serverInfo")!, endpoint: .serverInfo) { result in
+            switch result {
+            case .success(let response):
+                self.regions = CloudRegion.parse(response)
+                if let selected = self.selectedRegion, !self.regions.contains(selected) { self.selectedRegion = nil }
+                done(.success(self.regions))
+            case .failure(let error):
+                self.regions = []; self.selectedRegion = nil; done(.failure(error))
+            }
+        }
+    }
     init(_ tokens: LegacyTokens, device: String, http: URLSession = URLSession(configuration: .ephemeral)) { token = tokens.idToken ?? tokens.accessToken; self.device = device; self.http = http }
     private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, endpoint: CloudCatalogWire.Endpoint = .session, done: @escaping (Result<[String: Any], Error>) -> Void) {
         var req = URLRequest(url: url, timeoutInterval: 30); req.httpMethod = method
@@ -178,7 +217,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.2)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.3)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -247,14 +286,22 @@ final class CloudAPI {
             done(.failure(CloudFailure(message: "Invalid NVIDIA launch variant. Refresh the catalog and select the game again."))); return
         }
         let payload = CloudSessionWire.body(game, variant: variant, profile: profile, device: device)
+        let sessionBase = selectedRegion?.base ?? base
+        let regionName = regionLabel
         // A failed allocation is not retried automatically: NVIDIA may have created a session.
-        call(URL(string: base + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: payload) { result in
-            done(result.flatMap { json in Result { try CloudAllocation.parse(json) } }.mapError { error in
+        call(URL(string: sessionBase + "/v2/session?keyboardLayout=en-US&languageCode=en-US")!, method: "POST", body: payload) { result in
+            done(result.flatMap { json in Result {
+                let allocation = try CloudAllocation.parse(json)
+                self.sessionBases[allocation.id] = sessionBase
+                return allocation
+            } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)", status: status)
             })
         }
     }
-    func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) { call(URL(string: base + "/v2/session/" + id)!) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) } }
-    func stop(_ id: String, done: @escaping (Result<[String: Any], Error>) -> Void) { call(URL(string: base + "/v2/session/" + id)!, method: "DELETE", done: done) }
+    func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) { call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) } }
+    func stop(_ id: String, done: @escaping (Result<[String: Any], Error>) -> Void) { call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!, method: "DELETE") { result in
+        if case .success = result { self.sessionBases.removeValue(forKey: id) }; done(result)
+    } }
 }

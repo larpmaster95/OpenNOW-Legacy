@@ -10,6 +10,7 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
         super.viewDidLoad(); title = "Games"; tableView.backgroundColor = background; tableView.separatorColor = panel; tableView.rowHeight = 108
         navigationItem.searchController = search; navigationItem.hidesSearchBarWhenScrolling = false; search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.barStyle = .black; search.searchBar.placeholder = "Search games or stores"; definesPresentationContext = true
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Favorites", style: .plain, target: self, action: #selector(toggleFilter))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Server", style: .plain, target: self, action: #selector(chooseServer))
         refreshControl = UIRefreshControl(); refreshControl?.tintColor = mint; refreshControl?.addTarget(self, action: #selector(refresh), for: .valueChanged)
         status.textColor = muted; status.font = .systemFont(ofSize: 14); status.numberOfLines = 0; status.textAlignment = .center; status.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 130); tableView.tableHeaderView = status; status.text = "Sign in to load your NVIDIA catalog."
     }
@@ -26,9 +27,30 @@ final class CatalogController: UITableViewController, UISearchResultsUpdating {
             switch result { case .success(let games): self.games = games; self.update(); case .failure(let error): self.lastError = error.localizedDescription; self.update() }
         })
     }
+    @objc private func chooseServer() {
+        guard let api = api, LegacyAccount.load()?.valid == true else { return }
+        navigationItem.leftBarButtonItem?.isEnabled = false
+        api.discoverRegions { [weak self] result in
+            guard let self = self else { return }
+            self.navigationItem.leftBarButtonItem?.isEnabled = true
+            guard self.api === api, self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
+            let options: [CloudRegion]
+            let message: String
+            switch result {
+            case .success(let regions): options = regions; message = regions.isEmpty ? "No alternative NVIDIA locations were returned." : "Only choose a location available to your account in the official client. Current: \(api.regionLabel)"
+            case .failure(let error): options = []; message = "Discovery failed: \(error.localizedDescription)"
+            }
+            let sheet = UIAlertController(title: "Server location", message: message, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: "Automatic", style: .default) { [weak self] _ in api.selectRegion(nil); self?.update() })
+            for region in options { sheet.addAction(UIAlertAction(title: region.name, style: .default) { [weak self] _ in api.selectRegion(region); self?.update() }) }
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            sheet.popoverPresentationController?.barButtonItem = self.navigationItem.leftBarButtonItem
+            self.present(sheet, animated: true)
+        }
+    }
     @objc private func toggleFilter() { favoriteOnly.toggle(); navigationItem.rightBarButtonItem?.title = favoriteOnly ? "All games" : "Favorites"; update() }
     func updateSearchResults(for searchController: UISearchController) { update() }
-    private func update() { let q = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); shown = games.filter { $0.matches(q) && (!favoriteOnly || favorites.contains($0.id)) }; status.text = lastError.map { $0 + "\nPull to retry." } ?? "\(shown.count) games • \(api?.catalogSource ?? "NVIDIA catalog")"; tableView.reloadData() }
+    private func update() { let q = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); shown = games.filter { $0.matches(q) && (!favoriteOnly || favorites.contains($0.id)) }; status.text = lastError.map { $0 + "\nPull to retry." } ?? "\(shown.count) games • \(api?.catalogSource ?? "NVIDIA catalog") • \(api?.regionLabel ?? "Automatic")"; tableView.reloadData() }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { shown.count }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "game") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "game")

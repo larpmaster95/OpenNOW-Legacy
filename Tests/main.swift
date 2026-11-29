@@ -137,7 +137,7 @@ testStart(sessionVariant, handler: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("browser / WebRTC (0.4.2)"))
+    precondition(message.contains("browser / WebRTC (0.4.3)"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -176,3 +176,34 @@ precondition(CloudSessionDiagnostics.vendorCode("0") == nil && CloudSessionDiagn
 precondition(CloudSessionDiagnostics.machineLabel("INTERNAL_ERROR_STATUS 4AF1201E") != nil)
 precondition(CloudSessionDiagnostics.machineLabel("TOKEN private text") == nil)
 print("PASS: status 4 diagnostics, full-width unified/session error codes and safe status labels")
+
+let regionFixture: [String:Any] = ["metaData":[["key":"Example region","value":"https://fixture.cloudmatchbeta.nvidiagrid.net/"],["key":"gfn-regions","value":"https://other.cloudmatchbeta.nvidiagrid.net/"],["key":"unsafe","value":"https://cloudmatchbeta.nvidiagrid.net.example.org/"],["key":"unsafe-user","value":"https://user@fixture.cloudmatchbeta.nvidiagrid.net/"],["key":"unsafe-path","value":"https://fixture.cloudmatchbeta.nvidiagrid.net/other"]]]
+let region = CloudRegion(name:"Example region",base:"https://fixture.cloudmatchbeta.nvidiagrid.net")
+precondition(CloudRegion.parse(regionFixture) == [region])
+let regionalConfig = URLSessionConfiguration.ephemeral; regionalConfig.protocolClasses = [CatalogStub.self]
+let regionalHTTP = URLSession(configuration: regionalConfig)
+let regionalAPI = CloudAPI(LegacyTokens(accessToken:"access-fixture",idToken:"id-fixture",expiresAt:Date().addingTimeInterval(100)),device:"device",http:regionalHTTP)
+var regionCalls = [String](), finished = false
+CatalogStub.handler = { request in
+    regionCalls.append(request.httpMethod! + " " + request.url!.host! + request.url!.path)
+    if request.url!.path == "/v2/serverInfo" { return (200,regionFixture) }
+    precondition(request.url!.host == "fixture.cloudmatchbeta.nvidiagrid.net")
+    if request.httpMethod == "DELETE" { return (200,[:]) }
+    return (200,["requestStatus":["statusCode":1],"session":routeFixture])
+}
+regionalAPI.discoverRegions { result in
+    precondition((try! result.get()) == [region]); regionalAPI.selectRegion(region)
+    regionalAPI.start(sessionGame,variant:sessionVariant,profile:profile) { result in
+        let allocation = try! result.get()
+        regionalAPI.selectRegion(nil)
+        regionalAPI.poll(allocation.id) { result in
+            precondition((try! result.get()).id == allocation.id)
+            regionalAPI.stop(allocation.id) { result in _ = try! result.get(); finished = true }
+        }
+    }
+}
+let regionDeadline = Date().addingTimeInterval(5)
+while !finished && Date() < regionDeadline { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+precondition(finished && regionCalls.count == 4)
+regionalHTTP.invalidateAndCancel()
+print("PASS: authenticated region discovery, safe host validation and session endpoint pinning")
