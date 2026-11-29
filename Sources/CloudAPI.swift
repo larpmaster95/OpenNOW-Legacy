@@ -55,6 +55,8 @@ struct CloudAllocation {
 // Public browsing never carries account credentials or grants session access.
 enum CloudCatalogWire {
     enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo }
+    static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
+    static let legacyAgent = "OpenNOWLegacy/0.4.6 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -64,11 +66,11 @@ enum CloudCatalogWire {
     static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
         switch endpoint {
         case .userInfo:
-            return ["Accept":"application/json", "Authorization":"Bearer \(token)", "User-Agent":"OpenNOWLegacy/0.4.5 (iOS)"]
+            return ["Accept":"application/json", "Authorization":"Bearer \(token)", "User-Agent":legacyAgent]
         case .publicInfo, .publicCatalog:
-            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.5 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":legacyAgent]
         case .serverInfo, .authenticated:
-            var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
+            var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":catalogClientID, "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
             if endpoint == .authenticated {
                 headers["Accept"] = "application/json, text/plain, */*"
                 headers["Content-Type"] = "application/json"
@@ -80,9 +82,10 @@ enum CloudCatalogWire {
             }
             return headers
         case .session:
-            // This client implements WebRTC, not the upstream native NVST transport.
-            // Match upstream NativeStreamNVSTConfiguration for the NVIDIA cloudmatch host.
-            return ["Accept":"application/json", "Content-Type":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":client, "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "nv-device-make":"APPLE", "nv-device-model":"iOS", "nv-browser-type":"CHROME", "x-device-id":device, "User-Agent":upstreamAgent]
+            // Native allocation request with WebRTC selected in the body. The
+            // desktop upstream keeps these two protocol fields native for WebRTC.
+            // Identify the actual iOS client rather than impersonating Windows.
+            return ["Accept":"application/json", "Content-Type":"text/plain", "Authorization":"GFNJWT \(token)", "nv-client-id":catalogClientID, "nv-client-type":"NATIVE", "nv-client-version":"2.0.88.129", "nv-client-streamer":"NVIDIA-CLASSIC", "nv-device-os":"IOS", "nv-device-type":"MOBILE", "nv-device-make":"APPLE", "nv-device-model":"iOS", "x-device-id":device, "User-Agent":legacyAgent, "x-nv-client-identity":legacyAgent]
         }
     }
     static func canUsePublicCatalog(_ error: Error) -> Bool {
@@ -192,12 +195,12 @@ enum CloudSessionWire {
             "availableSupportedControllers":[2],"preferredController":2,
             "networkTestSessionId":NSNull(),"parentSessionId":NSNull(),
             "clientIdentification":"GFN-PC","deviceHashId":device,"clientVersion":"30.0",
-            "sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"browser",
+            "sdkVersion":"1.0","streamerVersion":1,"clientPlatformName":"iOS",
             "clientRequestMonitorSettings":[["monitorId":0,"positionX":0,"positionY":0,"widthInPixels":profile.width,"heightInPixels":profile.height,"framesPerSecond":profile.fps,"sdrHdrMode":0,"displayData":NSNull(),"hdr10PlusGamingData":NSNull(),"dpi":100]],
             "useOps":true,"audioMode":2,"metaData":meta,"sdrHdrMode":0,
             "clientDisplayHdrCapabilities":NSNull(),"surroundAudioInfo":0,"remoteControllersBitmap":1,
             "clientTimezoneOffset":TimeZone.current.secondsFromGMT()*1000,"enhancedStreamMode":1,
-            "appLaunchMode":2,"secureRTSPSupported":false,"partnerCustomData":NSNull(),
+            "appLaunchMode":1,"secureRTSPSupported":false,"partnerCustomData":NSNull(),
             "enablePersistingInGameSettings":false,"requestedStreamingFeatures":features
         ]
         if let age = facts.age { data["userAge"] = age }
@@ -259,11 +262,7 @@ final class CloudAPI {
     init(_ tokens: LegacyTokens, device: String, http: URLSession = URLSession(configuration: .ephemeral)) { token = tokens.idToken ?? tokens.accessToken; accessToken = tokens.accessToken; self.device = device; self.http = http }
     private func call(_ url: URL, method: String = "GET", body: [String: Any]? = nil, endpoint: CloudCatalogWire.Endpoint = .session, done: @escaping (Result<[String: Any], Error>) -> Void) {
         var req = URLRequest(url: url, timeoutInterval: 30); req.httpMethod = method
-        var headers = CloudCatalogWire.headers(endpoint, token: endpoint == .userInfo ? accessToken : token, client: client, device: device)
-        if endpoint == .session && method == "POST" {
-            headers["Origin"] = "https://play.geforcenow.com"
-            headers["Referer"] = "https://play.geforcenow.com/"
-        }
+        let headers = CloudCatalogWire.headers(endpoint, token: endpoint == .userInfo ? accessToken : token, client: client, device: device)
         let stage = "\(method) \(url.host ?? "NVIDIA")\(url.path)"
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         if let body = body { do { req.httpBody = try JSONSerialization.data(withJSONObject: body) } catch { done(.failure(error)); return } }
@@ -274,7 +273,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.5)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.6)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -378,7 +377,7 @@ final class CloudAPI {
                 return allocation
             } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nVirtual gamepad: advertised • Payload: numeric appId / desktop feature schema", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
             })
         }
     }

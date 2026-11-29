@@ -1,3 +1,9 @@
+# OpenNOW Legacy 0.4.6 — Native allocation profile experiment
+
+The desktop source explicitly keeps native CloudMatch headers when requesting WebRTC. This update uses native allocation protocol fields, the same client identifier already used by catalog requests, text/plain content type for serialized JSON, and standard launch mode 1. The request identifies the actual iOS device and app instead of falsely identifying as Windows; it is therefore not a byte-for-byte desktop request. NVIDIA may not support this native iOS profile. Genuine provider age and storefront information are preserved, unknown facts are not invented, and allocation is never automatically retried. Do not bypass provider eligibility, ownership, parental controls or ad requirements. The desktop source hardcodes an adult age; this is deliberately not copied.
+
+Includes the 0.4.5 macOS test hotfix. End any existing session and test a permitted game with the same account, storefront and region as the desktop session, using Balanced (720p/30). If the error persists, stop changing profiles blindly; report the sanitized error to the upstream project or provider. No live provider testing or Apple SDK build has been performed.
+
 # OpenNOW Legacy 0.4.5 — Desktop request schema alignment
 
 The original desktop OpenNOW was reported to stream Genshin Impact with WebRTC. Compared against the supplied desktop `native/opennow-core/src/cloudmatch.rs` and `dlss.rs`. This patch serializes the catalog variant appId as an integer (not a string), uses null partnerCustomData, adds preferredController, cloudGsync, mouseMovementFlags, hidDevices and neutral DLSS fields, and removes extra non-desktop metadata. Browser headers, platform, provider authorization, genuine account facts, region selection and media code are unchanged (apart from version strings). Desktop uses different native headers; this is not a byte-for-byte desktop request or proof of live compatibility. The desktop source hardcodes adult age; we explicitly do not reproduce that. No bypass of account eligibility, ads, parental controls, or authorization.
@@ -64,12 +70,12 @@ Independent, unofficial iOS 12 ARM64 project, adapted from the supplied OpenNOW 
 ## Compile from Windows with GitHub Actions
 
 1. Extract this ZIP. Create a new empty private repository on GitHub. Do not add a README or .gitignore on the website if using the commands below.
-2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.5` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
+2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.6` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
 
 ```cmd
 git init
 git add .
-git commit -m "OpenNOW Legacy 0.4.5"
+git commit -m "OpenNOW Legacy 0.4.6"
 git branch -M main
 git remote add origin https://github.com/YOUR-NAME/REPO.git
 git push -u origin main
@@ -77,7 +83,7 @@ git push -u origin main
 
 If Git asks for your author name/email, configure them locally; authenticate through Git Credential Manager. Do not put credentials or NVIDIA tokens in the repo.
 3. On GitHub: Actions > iOS legacy build > Run workflow > choose `hosted` > Run workflow. Actions must be enabled. The workflow uses `macos-15` and Xcode 16.4, which Apple does NOT officially support for iOS 12 deployment. This hosted mode is experimental and can fail at compilation, linking or on-device launch. It must not silently increase the deployment target.
-4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.5-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
+4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.6-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
 5. If it fails, open the red build step and copy the first relevant `error:` lines. There is no guarantee that changing Xcode flags fixes SDK incompatibility.
 
 ## Supported legacy compiler

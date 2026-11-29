@@ -109,7 +109,7 @@ precondition(features["cloudGsync"] as? Bool == false && features["mouseMovement
 precondition((features["dlssOverrides"] as? [String:Int]) == ["srMode":0,"srModel":0,"srScale":100,"rrModel":0,"fgMode":0,"fgModel":0])
 precondition(sessionBody["transport"] == nil && sessionBody["requestedAudioFormat"] == nil)
 precondition((try? CloudSessionWire.body(sessionGame, variant:LaunchVariant(id:"not-a-number",store:"STEAM"),profile:profile,device:"device")) == nil)
-precondition(sessionBody["clientPlatformName"] as? String == "browser")
+precondition(sessionBody["clientPlatformName"] as? String == "iOS" && sessionBody["appLaunchMode"] as? Int == 1)
 precondition(sessionBody["userAge"] == nil && sessionBody["accountLinked"] == nil)
 precondition(sessionBody["remoteControllersBitmap"] as? Int == 1 && sessionBody["availableSupportedControllers"] as? [Int] == [2])
 precondition(sessionBody["enablePersistingInGameSettings"] as? Bool == false)
@@ -155,17 +155,21 @@ testStart(sessionVariant, inspect: { request in
 }, handler: { request in
     calls += 1
     precondition(request.httpMethod == "POST" && request.url!.path == "/v2/session")
-    precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "WEBRTC")
-    precondition(request.value(forHTTPHeaderField:"nv-client-type") == "BROWSER")
-    precondition(request.value(forHTTPHeaderField:"nv-device-os") == "WINDOWS")
-    precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
-    precondition(request.value(forHTTPHeaderField:"nv-browser-type") == "CHROME")
+    precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "NVIDIA-CLASSIC")
+    precondition(request.value(forHTTPHeaderField:"nv-client-type") == "NATIVE")
+    precondition(request.value(forHTTPHeaderField:"nv-device-os") == "IOS")
+    precondition(request.value(forHTTPHeaderField:"nv-device-type") == "MOBILE")
+    precondition(request.value(forHTTPHeaderField:"nv-client-id") == CloudCatalogWire.catalogClientID)
+    precondition(request.value(forHTTPHeaderField:"Content-Type") == "text/plain")
+    precondition(request.value(forHTTPHeaderField:"Origin") == nil && request.value(forHTTPHeaderField:"Referer") == nil)
+    precondition(request.value(forHTTPHeaderField:"nv-browser-type") == nil)
+    precondition(request.value(forHTTPHeaderField:"x-nv-client-identity") == CloudCatalogWire.legacyAgent)
     return (500,["requestStatus":["statusCode":42,"statusDescription":"Invalid resolution private-token"],"secret":"not for logs"])
 }, check: { result in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("browser / WebRTC (0.4.5)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link not linked"))
+    precondition(message.contains("native iOS / WebRTC (0.4.6)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link not linked"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
