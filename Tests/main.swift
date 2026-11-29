@@ -147,7 +147,7 @@ testStart(sessionVariant, inspect: { request in
           let allocation = body["sessionRequestData"] as? [String:Any] else {
         fatalError("Missing or invalid serialized sessionRequestData before URLSession dispatch")
     }
-    precondition(allocation["userAge"] as? Int == 17 && allocation["accountLinked"] as? Bool == false)
+    precondition(allocation["userAge"] as? Int == 17 && allocation["accountLinked"] == nil)
     precondition(allocation["remoteControllersBitmap"] as? Int == 1)
     precondition(allocation["appId"] as? Int == 1234 && !(allocation["appId"] is String))
     precondition(allocation["partnerCustomData"] is NSNull && allocation["preferredController"] as? Int == 2)
@@ -169,7 +169,7 @@ testStart(sessionVariant, inspect: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("native iOS / WebRTC (0.4.6)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link not linked"))
+    precondition(message.contains("native iOS / WebRTC (0.4.7)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link linked"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -269,3 +269,47 @@ func testPreflight(_ responseCode: Int, cancelled: Bool) {
 testPreflight(403,cancelled:false)
 testPreflight(200,cancelled:true)
 print("PASS: authorization failure and cancelled preflight do not create sessions")
+
+let richFixture: [String:Any] = ["data":["apps":["items":[["id":"game","title":"Fixture Game","gfn":["playabilityState":"PLAYABLE","minimumMembershipTierLabel":"Free"],"variants":[["id":1234,"appStore":"STEAM","gfn":["status":"AVAILABLE","library":["status":"PLATFORM_SYNC"]]]]]],"pageInfo":["hasNextPage":false]]]]
+let richGame = try CloudPage.parse(richFixture).games[0]
+let richVariant = richGame.variants[0]
+precondition(richVariant.inLibrary == true && richGame.minimumTier == "Free")
+let richBody = try CloudSessionWire.body(richGame, variant: richVariant, profile: profile, device: "device", facts: CloudLaunchFacts(age:nil,linked:false))["sessionRequestData"] as! [String:Any]
+precondition(richBody["accountLinked"] as? Bool == true)
+precondition(LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"NOT_OWNED").inLibrary == false)
+precondition(LaunchVariant(id:"1234",store:"STEAM",libraryStatus:"UNKNOWN").inLibrary == nil)
+precondition(CloudLaunchFacts.providerLink(["data":["userAccount":["storesData":[["store":"STEAM","accountLinkingData":NSNull()]]]]],store:"STEAM") == true)
+precondition(AccountDiagnosticsWire.scopeSummary(nil).contains("not reported"))
+precondition(!AccountDiagnosticsWire.scopeSummary("openid secret-scope").contains("secret-scope"))
+let oldTokens = LegacyTokens(accessToken:"fixture",idToken:nil,expiresAt:Date())
+let decodedOld = try JSONDecoder().decode(LegacyTokens.self,from:JSONEncoder().encode(oldTokens)); precondition(decodedOld.grantedScope == nil)
+let membershipFixture: [String:Any] = ["membershipTier":"FREE","currentSubscriptionState":["state":"OK","isGamePlayAllowed":false],"remainingTimeInMinutes":45,"features":["resolutions":[["widthInPixels":1280,"heightInPixels":720,"framesPerSecond":60,"isEntitled":true],["widthInPixels":3840,"heightInPixels":2160,"framesPerSecond":120,"isEntitled":false]]]]
+let membershipText = AccountDiagnosticsWire.membershipSummary(membershipFixture)
+precondition(membershipText.contains("Gameplay allowed: No") && membershipText.contains("1280×720 @ 60 FPS") && !membershipText.contains("3840"))
+precondition(AccountDiagnosticsWire.membershipSummary([:]).contains("Gameplay allowed: Unknown"))
+let config47 = URLSessionConfiguration.ephemeral; config47.protocolClasses = [CatalogStub.self]
+let http47 = URLSession(configuration:config47)
+let api47 = CloudAPI(LegacyTokens(accessToken:"access-fixture",idToken:"id-fixture",expiresAt:Date().addingTimeInterval(100)),device:"device",http:http47)
+var report47: String?; var calls47 = [String]()
+CatalogStub.handler = { request in
+    calls47.append(request.url!.path)
+    switch request.url!.path {
+    case "/userinfo": return (200,["sub":"PRIVATE-SUBJECT","age":17])
+    case "/graphql": return (200,["data":["userAccount":["subscriptions":[["id":"PRIVATE-SUBSCRIPTION"]],"storesData":[["store":"STEAM","accountLinkingData":["userIdentifier":"PRIVATE-LINK"]]]]]])
+    case "/v2/serverInfo": return (200,["requestStatus":["serverId":"fixture-vpc"]])
+    case "/v4/subscriptions":
+        precondition(request.httpMethod == "GET" && request.url!.host == "mes.geforcenow.com")
+        precondition(request.value(forHTTPHeaderField:"Authorization") == "GFNJWT id-fixture")
+        precondition(request.value(forHTTPHeaderField:"nv-device-os") == "IOS")
+        precondition(URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems?.contains(URLQueryItem(name:"userId",value:"PRIVATE-SUBJECT")) == true)
+        return (200,membershipFixture)
+    default: fatalError("Unexpected write or request")
+    }
+}
+api47.accountDiagnostics { report47 = $0 }
+let deadline47 = Date().addingTimeInterval(5)
+while report47 == nil && Date() < deadline47 { _ = RunLoop.current.run(mode:.default,before:Date().addingTimeInterval(0.02)) }
+precondition(calls47 == ["/userinfo","/graphql","/v2/serverInfo","/v4/subscriptions"])
+precondition(report47?.contains("Gameplay allowed: No") == true && report47?.contains("STEAM: reported") == true && report47?.contains("PRIVATE-") == false)
+http47.invalidateAndCancel()
+print("PASS: separate library and store connection, scope reporting, membership read-only requests and redacted diagnostic report")

@@ -72,7 +72,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
             guard let self = self, !self.closed else { return }
             switch event {
             case .connected:
-                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.4.6","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
+                self.send(["ackid":self.nextAck(),"peer_info":["browser":"OpenNOW Legacy","browserVersion":"0.4.7","connected":true,"id":self.peerID,"name":self.peerName,"peerRole":0,"resolution":"\(self.profile.width)x\(self.profile.height)","version":2]])
                 self.heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.send(["hb":1]) }
             case .text(let text): self.receive(text)
             case .binary(let data): if let text = String(data: data, encoding: .utf8) { self.receive(text) }

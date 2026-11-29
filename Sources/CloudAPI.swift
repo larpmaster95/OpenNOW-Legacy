@@ -5,12 +5,18 @@ import FoundationNetworking
 
 struct LaunchVariant: Codable, Equatable {
     let id: String, store: String
+    var libraryStatus: String? = nil
+    var availability: String? = nil
+    var inLibrary: Bool? {
+        switch libraryStatus { case "MANUAL", "PLATFORM_SYNC", "IN_LIBRARY": return true; case "NOT_OWNED": return false; default: return nil }
+    }
 }
 struct CloudTitle: Codable, Equatable {
     let id: String, title: String, publisher: String, description: String
     let image: String?
     let variants: [LaunchVariant]
     let state: String?
+    var minimumTier: String? = nil
     var artwork: URL? { guard let image = image, let url = URL(string: image), url.scheme == "https" else { return nil }; return url }
     func matches(_ q: String) -> Bool { q.isEmpty || (title + " " + publisher + " " + variants.map{$0.store}.joined(separator: " ")).localizedCaseInsensitiveContains(q) }
 }
@@ -29,9 +35,10 @@ struct CloudPage {
             let gfn = item["gfn"] as? [String: Any] ?? [:]
             let options = (item["variants"] as? [[String: Any]] ?? []).compactMap { variant -> LaunchVariant? in
                 guard let id = CloudCatalogWire.identifier(variant["id"]), let n = Int(id), n > 0 else { return nil }
-                return LaunchVariant(id: id, store: variant["appStore"] as? String ?? "Auto")
+                let vg = variant["gfn"] as? [String:Any] ?? [:]
+                return LaunchVariant(id: id, store: variant["appStore"] as? String ?? "Auto", libraryStatus: (vg["library"] as? [String:Any])?["status"] as? String, availability: vg["status"] as? String)
             }
-            return CloudTitle(id: id, title: title, publisher: item["publisherName"] as? String ?? "", description: item["shortDescription"] as? String ?? "", image: (images["GAME_BOX_ART"] ?? images["TV_BANNER"] ?? images["HERO_IMAGE"]) as? String, variants: options, state: gfn["playabilityState"] as? String)
+            return CloudTitle(id: id, title: title, publisher: item["publisherName"] as? String ?? "", description: item["shortDescription"] as? String ?? "", image: (images["GAME_BOX_ART"] ?? images["TV_BANNER"] ?? images["HERO_IMAGE"]) as? String, variants: options, state: gfn["playabilityState"] as? String, minimumTier: gfn["minimumMembershipTierLabel"] as? String)
         }
         let cursor = page["endCursor"] as? String
         if more && (cursor?.isEmpty != false || items.isEmpty) { throw CloudFailure(message: "Incomplete catalog pagination.") }
@@ -54,9 +61,9 @@ struct CloudAllocation {
 // Catalog request profiles follow the supplied upstream iOS and Decky sources.
 // Public browsing never carries account credentials or grants session access.
 enum CloudCatalogWire {
-    enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo }
+    enum Endpoint { case serverInfo, authenticated, publicInfo, publicCatalog, session, userInfo, membership, accountInfo }
     static let catalogClientID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
-    static let legacyAgent = "OpenNOWLegacy/0.4.6 (iOS)"
+    static let legacyAgent = "OpenNOWLegacy/0.4.7 (iOS)"
     static let upstreamAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/2.0.88.129"
     static func identifier(_ value: Any?) -> String? {
         if let text = value as? String, !text.isEmpty { return text }
@@ -81,6 +88,10 @@ enum CloudCatalogWire {
                 headers["nv-browser-type"] = "CHROME"
             }
             return headers
+        case .membership, .accountInfo:
+            var fields = headers(.session, token: token, client: client, device: device)
+            fields["Content-Type"] = "application/json"
+            return fields
         case .session:
             // Native allocation request with WebRTC selected in the body. The
             // desktop upstream keeps these two protocol fields native for WebRTC.
@@ -160,18 +171,11 @@ struct CloudLaunchFacts {
         return age
     }
     static func providerLink(_ json: [String:Any], store: String) -> Bool? {
-        guard json["errors"] == nil, let data = json["data"] as? [String:Any],
-              let account = data["userAccount"] as? [String:Any],
-              let stores = account["storesData"] as? [[String:Any]] else { return nil }
-        func normalized(_ value: String) -> String {
-            let name = value.uppercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
-            return ["EPIC", "EGS", "EPIC_GAMES", "EPIC_GAMES_STORE"].contains(name) ? "EPIC" : name
-        }
-        guard let entry = stores.first(where: { normalized($0["store"] as? String ?? "") == normalized(store) }) else { return nil }
-        if entry["accountLinkingData"] is NSNull { return false }
-        guard let link = entry["accountLinkingData"] as? [String:Any] else { return nil }
-        if let expires = SessionConnectionPolicy.integer(link["expiresIn"]), expires <= 0 { return nil }
-        return (link["userIdentifier"] as? String)?.isEmpty == false ? true : nil
+        guard let stores = AccountDiagnosticsWire.stores(json) else { return nil }
+        let target = AccountDiagnosticsWire.normalizeStore(store)
+        guard let entry = stores.first(where: { AccountDiagnosticsWire.normalizeStore($0["store"] as? String ?? "") == target }) else { return nil }
+        if AccountDiagnosticsWire.linkState(entry).contains("expired") { return nil }
+        return true // matching store record is the marker; optional link details may be null
     }
     var diagnostic: String { "Account metadata: age \(age == nil ? "not provided" : "provider supplied") • store link \(linked == nil ? "unknown" : (linked == true ? "linked" : "not linked"))" }
 }
@@ -204,7 +208,7 @@ enum CloudSessionWire {
             "enablePersistingInGameSettings":false,"requestedStreamingFeatures":features
         ]
         if let age = facts.age { data["userAge"] = age }
-        if let linked = facts.linked { data["accountLinked"] = linked }
+        if let owned = variant.inLibrary { data["accountLinked"] = owned }
         return ["sessionRequestData":data]
     }
 }
@@ -273,7 +277,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.6)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: native iOS / WebRTC (0.4.7)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }
@@ -315,23 +319,27 @@ final class CloudAPI {
             }
         }
     }
-    private func page(vpc: String, cursor: String, visited: Set<String>, games: [CloudTitle], publicCatalog: Bool, progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
+    private func page(vpc: String, cursor: String, visited: Set<String>, games: [CloudTitle], publicCatalog: Bool, rich: Bool = true, progress: @escaping (Int) -> Void, done: @escaping (Result<[CloudTitle], Error>) -> Void) {
         guard visited.count < 100, !visited.contains(cursor) else { done(.failure(CloudFailure(message: "Catalog pagination stalled."))); return }
         let query = """
         query CompleteCatalog($vpcId: String!, $cursor: String!, $filters: AppFilterFields!, $sort: String!) {
           apps(vpcId: $vpcId, language: "en_US", orderBy: $sort, first: 250, after: $cursor, filters: $filters) {
             pageInfo { hasNextPage endCursor totalCount }
             items { id title shortDescription publisherName images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
-              variants { id appStore } gfn { playabilityState } }
+              variants { id appStore gfn { status library { status } } } gfn { playabilityState minimumMembershipTierLabel } }
           }
         }
         """
         let variables: [String:Any] = publicCatalog ? ["vpcId":vpc,"locale":"en_US","first":250,"after":cursor] : ["vpcId":vpc,"cursor":cursor,"filters":[String:Any](),"sort":"itemMetadata.relevance:DESC,sortName:ASC"]
         let url = URL(string: publicCatalog ? "https://public.games.geforce.com/graphql" : "https://games.geforce.com/graphql")!
-        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : query,"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
+        call(url, method: "POST", body: ["query":publicCatalog ? CloudCatalogWire.publicQuery : (rich ? query : query.replacingOccurrences(of: "variants { id appStore gfn { status library { status } } } gfn { playabilityState minimumMembershipTierLabel }", with: "variants { id appStore } gfn { playabilityState }")),"variables":variables], endpoint: publicCatalog ? .publicCatalog : .authenticated) { result in
             do {
-                let page = try CloudPage.parse(result.get()); var seen = Set(games.map{$0.id}); let combined = games + page.games.filter{seen.insert($0.id).inserted}; progress(combined.count)
-                if let next = page.next { self.page(vpc: vpc, cursor: next, visited: visited.union([cursor]), games: combined, publicCatalog: publicCatalog, progress: progress, done: done) }
+                let raw = try result.get()
+                if !publicCatalog && rich && raw["errors"] != nil {
+                    self.page(vpc: vpc, cursor: cursor, visited: visited, games: games, publicCatalog: false, rich: false, progress: progress, done: done); return
+                }
+                let page = try CloudPage.parse(raw); var seen = Set(games.map{$0.id}); let combined = games + page.games.filter{seen.insert($0.id).inserted}; progress(combined.count)
+                if let next = page.next { self.page(vpc: vpc, cursor: next, visited: visited.union([cursor]), games: combined, publicCatalog: publicCatalog, rich: rich, progress: progress, done: done) }
                 else if combined.isEmpty { done(.failure(CloudFailure(message: "NVIDIA returned an empty catalog."))) }
                 else { done(.success(combined)) }
             } catch { done(.failure(error)) }
@@ -340,6 +348,9 @@ final class CloudAPI {
     func start(_ game: CloudTitle, variant: LaunchVariant, profile: StreamVideoProfile, isCancelled: @escaping () -> Bool = { false }, done: @escaping (Result<CloudAllocation, Error>) -> Void) {
         guard let id = Int(variant.id), id > 0, game.variants.contains(variant) else {
             done(.failure(CloudFailure(message: "Invalid NVIDIA launch variant. Refresh the catalog and select the game again."))); return
+        }
+        if let state = game.state, state != "PLAYABLE" {
+            done(.failure(CloudFailure(message: "NVIDIA catalog does not confirm this game is playable (\(AccountDiagnosticsWire.label(state) ?? "unknown")). Check availability and membership in the official client."))); return
         }
         let sessionBase = selectedRegion?.base ?? base
         let regionName = regionLabel
@@ -357,8 +368,8 @@ final class CloudAPI {
         call(URL(string: "https://login.nvidia.com/userinfo")!, endpoint: .userInfo) { result in
             if case .failure(let error) = result, isAuthFailure(error) { done(.failure(error)); return }
             let age = (try? result.get()).flatMap(CloudLaunchFacts.providerAge)
-            let query = "query LegacyStoreLink { userAccount { storesData { store accountLinkingData { userIdentifier expiresIn } } } }"
-            self.call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":query], endpoint: .authenticated) { result in
+            let query = AccountDiagnosticsWire.accountQuery
+            self.call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":query], endpoint: .accountInfo) { result in
                 if case .failure(let error) = result, isAuthFailure(error) { done(.failure(error)); return }
                 let linked = (try? result.get()).flatMap { CloudLaunchFacts.providerLink($0, store: store) }
                 done(.success(CloudLaunchFacts(age: age, linked: linked)))
@@ -377,8 +388,40 @@ final class CloudAPI {
                 return allocation
             } }.mapError { error in
                 let status = (error as? CloudFailure)?.status
-                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
+                return CloudFailure(message: "\(error.localizedDescription)\nApp ID: \(variant.id) • \(profile.width)x\(profile.height) @ \(profile.fps) FPS\nCatalog: \(self.catalogSource)\nServer location: \(regionName)\n\(facts.diagnostic)\nGame library: \(AccountDiagnosticsWire.label(variant.libraryStatus) ?? "unknown") • Store: \(AccountDiagnosticsWire.label(variant.store) ?? "unknown")\nVirtual gamepad: advertised • Payload: numeric appId / standard launch mode 1", status: status)
             })
+        }
+    }
+    func accountDiagnostics(done: @escaping (String) -> Void) {
+        call(URL(string: "https://login.nvidia.com/userinfo")!, endpoint: .userInfo) { user in
+            let identity = try? user.get()
+            let identityLine: String
+            switch user {
+            case .success: identityLine = "Identity endpoint: OK; age \(identity.flatMap(CloudLaunchFacts.providerAge) == nil ? "not supplied" : "provider supplied")"
+            case .failure(let error): identityLine = "Identity endpoint: \(AccountDiagnosticsWire.requestFailure(error))"
+            }
+            self.call(URL(string: "https://games.geforce.com/graphql")!, method: "POST", body: ["query":AccountDiagnosticsWire.accountQuery], endpoint: .accountInfo) { account in
+                let accountLine: String
+                switch account {
+                case .success(let json): accountLine = AccountDiagnosticsWire.accountSummary(json)
+                case .failure(let error): accountLine = "Store connections: \(AccountDiagnosticsWire.requestFailure(error))"
+                }
+                let prefix = identityLine + "\n\n" + accountLine + "\n\n"
+                guard let subject = identity?["sub"] as? String, !subject.isEmpty else { done(prefix + "Membership: unavailable (provider did not return an account subject)." ); return }
+                self.call(URL(string: self.base + "/v2/serverInfo")!, endpoint: .serverInfo) { info in
+                    guard let vpc = (try? info.get()).flatMap(CloudCatalogWire.vpc), let url = AccountDiagnosticsWire.subscriptionURL(subject: subject, vpc: vpc) else {
+                        let reason: String
+                        if case .failure(let error) = info { reason = AccountDiagnosticsWire.requestFailure(error) } else { reason = "provider region not returned" }
+                        done(prefix + "Membership: unavailable (\(reason))."); return
+                    }
+                    self.call(url, endpoint: .membership) { result in
+                        switch result {
+                        case .success(let json): done(prefix + AccountDiagnosticsWire.membershipSummary(json))
+                        case .failure(let error): done(prefix + "Membership: \(AccountDiagnosticsWire.requestFailure(error))")
+                        }
+                    }
+                }
+            }
         }
     }
     func poll(_ id: String, done: @escaping (Result<CloudAllocation, Error>) -> Void) { call(URL(string: (sessionBases[id] ?? base) + "/v2/session/" + id)!) { done($0.flatMap { json in Result { try CloudAllocation.parse(json) } }) } }

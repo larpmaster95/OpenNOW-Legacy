@@ -8,6 +8,7 @@ struct LegacyTokens: Codable {
     let accessToken: String
     let idToken: String?
     let expiresAt: Date
+    var grantedScope: String? = nil
     var valid: Bool { expiresAt > Date() }
 }
 struct LoginPrompt {
@@ -30,6 +31,7 @@ enum LoginError: LocalizedError {
     }
 }
 enum DeviceAuthWire {
+    static let requestedScope = "openid consent email tk_client age"
     static let clientID = "q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U"
     static let providerID = "PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg"
     static func form(_ fields: [String: String]) -> Data {
@@ -52,7 +54,7 @@ enum DeviceAuthWire {
         if (200..<300).contains(status) {
             guard let token = json["access_token"] as? String, !token.isEmpty else { throw LoginError.malformed }
             let seconds = max(1, (json["expires_in"] as? NSNumber)?.doubleValue ?? 3600)
-            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds)))
+            return .success(LegacyTokens(accessToken: token, idToken: json["id_token"] as? String, expiresAt: now.addingTimeInterval(seconds), grantedScope: json["scope"] as? String))
         }
         switch json["error"] as? String {
         case "authorization_pending": return .pending
@@ -73,7 +75,7 @@ final class DeviceLogin {
     func cancel() { generation = UUID(); task?.cancel(); task = nil; scheduled?.cancel(); scheduled = nil }
     func start(deviceID: String, onPrompt: @escaping (LoginPrompt) -> Void, done: @escaping (Result<LegacyTokens, Error>) -> Void) {
         cancel(); let current = generation
-        send(path: "device/authorize", fields: ["client_id": DeviceAuthWire.clientID, "scope": "openid consent email tk_client age", "device_id": deviceID, "display_name": "OpenNOW Legacy", "idp_id": DeviceAuthWire.providerID], current: current) { result in
+        send(path: "device/authorize", fields: ["client_id": DeviceAuthWire.clientID, "scope": DeviceAuthWire.requestedScope, "device_id": deviceID, "display_name": "OpenNOW Legacy", "idp_id": DeviceAuthWire.providerID], current: current) { result in
             do {
                 let (json, status) = try result.get()
                 guard (200..<300).contains(status) else { throw LoginError.http(status) }

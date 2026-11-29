@@ -1,3 +1,14 @@
+# OpenNOW Legacy 0.4.7 — Entitlement diagnostics
+
+V0.4.6 reached HTTP 403 / provider status 18 / 8A91000C. The provider still controls session authorization. This version is not a confirmed fix for that error and does not bypass any eligibility check.
+
+- Account → Account & entitlement diagnostics → Refresh queries NVIDIA userinfo, account GraphQL, server discovery and membership (`mes.geforcenow.com/v4/subscriptions`). Shows provider membership, gameplay permission, available playtime, entitled video modes and storefront connection records, or explicit unavailability. The membership request uses the provider-returned account subject and VPC, never a guessed account or region. Copy exports the displayed report, not tokens, raw JSON, account identifiers or actual age. Check the report before sharing it.
+- Authentication scopes match the upstream desktop `SCOPES` constant; newly issued tokens retain the scope response if provided. Existing Keychain data remains compatible. Sign out and in only if you want to refresh expired credentials or inspect a new token response. Missing scope response does not prove missing authorization.
+- Catalog variants now request provider library status and game playability/minimum tier. If the expanded GraphQL schema returns an error, the previous minimal query is retried. Explicit non-playable game states prevent allocation. Numeric launch IDs must be present in the selected game. The game detail alert displays launch IDs and status.
+- Upstream sets `accountLinked` from game variant library status, not storefront connection. This version forwards true/false only for recognized library states; unknown is omitted. A store record with null linking details is reported as present, not assumed unlinked. Neither field is proof of game ownership or entitlement.
+- Native iOS allocation profile, video/audio/control engines, bundle ID and iOS 12 target are unchanged apart from version labels. The new diagnostics are read-only and manually refreshed, not an automatic membership-grant or launch retry. If gameplay is denied or the provider returns HTTP 403, use the supported official client and check eligibility with NVIDIA.
+- Eleven local test suites and full Swift syntax parsing passed on Linux. Apple SDK type checking, IPA build, actual NVIDIA responses and streaming on iPad remain unverified. The existing GitHub workflow now names its artifact `OpenNOWLegacy-v0.4.7-unsigned`.
+
 # OpenNOW Legacy 0.4.6 — Native allocation profile experiment
 
 The desktop source explicitly keeps native CloudMatch headers when requesting WebRTC. This update uses native allocation protocol fields, the same client identifier already used by catalog requests, text/plain content type for serialized JSON, and standard launch mode 1. The request identifies the actual iOS device and app instead of falsely identifying as Windows; it is therefore not a byte-for-byte desktop request. NVIDIA may not support this native iOS profile. Genuine provider age and storefront information are preserved, unknown facts are not invented, and allocation is never automatically retried. Do not bypass provider eligibility, ownership, parental controls or ad requirements. The desktop source hardcodes an adult age; this is deliberately not copied.
@@ -70,12 +81,12 @@ Independent, unofficial iOS 12 ARM64 project, adapted from the supplied OpenNOW 
 ## Compile from Windows with GitHub Actions
 
 1. Extract this ZIP. Create a new empty private repository on GitHub. Do not add a README or .gitignore on the website if using the commands below.
-2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.6` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
+2. Install Git for Windows if needed. Open CMD in the extracted `OpenNOW-Legacy-v0.4.7` folder (the one containing `project.yml`). Run these commands, changing YOUR-NAME and REPO to your actual repository name:
 
 ```cmd
 git init
 git add .
-git commit -m "OpenNOW Legacy 0.4.6"
+git commit -m "OpenNOW Legacy 0.4.7"
 git branch -M main
 git remote add origin https://github.com/YOUR-NAME/REPO.git
 git push -u origin main
@@ -83,7 +94,7 @@ git push -u origin main
 
 If Git asks for your author name/email, configure them locally; authenticate through Git Credential Manager. Do not put credentials or NVIDIA tokens in the repo.
 3. On GitHub: Actions > iOS legacy build > Run workflow > choose `hosted` > Run workflow. Actions must be enabled. The workflow uses `macos-15` and Xcode 16.4, which Apple does NOT officially support for iOS 12 deployment. This hosted mode is experimental and can fail at compilation, linking or on-device launch. It must not silently increase the deployment target.
-4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.6-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
+4. Open the workflow run. If it succeeds, download `OpenNOWLegacy-v0.4.7-unsigned` under Artifacts. Extract the artifact ZIP to get `OpenNOWLegacy-unsigned.ipa`. GitHub does not sign it. You need valid Apple code signing and provisioning for your device before installing. Do not treat an unsigned archive as an installable app.
 5. If it fails, open the red build step and copy the first relevant `error:` lines. There is no guarantee that changing Xcode flags fixes SDK incompatibility.
 
 ## Supported legacy compiler

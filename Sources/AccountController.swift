@@ -29,17 +29,19 @@ enum LegacyAccount {
 final class AccountController: UIViewController {
     private let login = DeviceLogin()
     private let status = UILabel(), code = UILabel(), start = UIButton(type: .system), browser = UIButton(type: .system), cancel = UIButton(type: .system)
+    private let diagnostics = UIButton(type: .system)
     private var prompt: LoginPrompt?
     private var busy = false
     override func viewDidLoad() {
         super.viewDidLoad(); title = "NVIDIA account"; view.backgroundColor = background
         status.textColor = .white; status.numberOfLines = 0; status.textAlignment = .center
         code.textColor = mint; code.font = .monospacedDigitSystemFont(ofSize: 30, weight: .bold); code.textAlignment = .center
-        for button in [start, browser, cancel] { button.tintColor = mint; button.backgroundColor = panel; button.layer.cornerRadius = 9; button.heightAnchor.constraint(equalToConstant: 48).isActive = true }
+        for button in [start, browser, cancel, diagnostics] { button.tintColor = mint; button.backgroundColor = panel; button.layer.cornerRadius = 9; button.heightAnchor.constraint(equalToConstant: 48).isActive = true }
         start.addTarget(self, action: #selector(begin), for: .touchUpInside)
         browser.setTitle("Open NVIDIA verification", for: .normal); browser.addTarget(self, action: #selector(openVerification), for: .touchUpInside)
         cancel.addTarget(self, action: #selector(stop), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [status, code, start, browser, cancel]); stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false
+        diagnostics.setTitle("Account & entitlement diagnostics", for: .normal); diagnostics.addTarget(self, action: #selector(openDiagnostics), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [status, code, start, browser, cancel, diagnostics]); stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack); NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 28), stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20)])
         reset()
     }
@@ -47,14 +49,14 @@ final class AccountController: UIViewController {
         busy = false; prompt = nil; code.text = nil; code.isHidden = true; browser.isHidden = true; start.isHidden = false
         let authenticated = LegacyAccount.load()?.valid == true
         start.setTitle(authenticated ? "Sign out on this device" : "Get sign-in code", for: .normal)
-        cancel.isHidden = true
+        cancel.isHidden = true; diagnostics.isHidden = !authenticated
         status.text = message ?? (authenticated ? "NVIDIA account authorized. Return to Games to load the catalog." : "Sign in on NVIDIA's own website. No password is collected by this app.")
     }
     @objc private func begin() {
         if LegacyAccount.load()?.valid == true {
             do { try LegacyAccount.clear(); reset() } catch { reset(message: error.localizedDescription) }; return
         }
-        guard !busy else { return }; busy = true; start.isHidden = true; cancel.isHidden = false; cancel.setTitle("Cancel sign-in", for: .normal); status.text = "Requesting a sign-in code…"
+        guard !busy else { return }; diagnostics.isHidden = true; busy = true; start.isHidden = true; cancel.isHidden = false; cancel.setTitle("Cancel sign-in", for: .normal); status.text = "Requesting a sign-in code…"
         let key = "legacyDeviceIdentifier"
         let device = UserDefaults.standard.string(forKey: key) ?? UUID().uuidString
         UserDefaults.standard.set(device, forKey: key)
@@ -66,6 +68,7 @@ final class AccountController: UIViewController {
             do { try LegacyAccount.save(result.get()); self.reset() } catch { self.reset(message: error.localizedDescription) }
         })
     }
+    @objc private func openDiagnostics() { navigationController?.pushViewController(AccountDiagnosticsController(), animated: true) }
     @objc private func openVerification() {
         guard let prompt = prompt, Date() < prompt.expires else { stop(); return }
         present(SFSafariViewController(url: prompt.url), animated: true)
