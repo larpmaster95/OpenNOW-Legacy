@@ -30,9 +30,13 @@ public final class NvstOpusDecoder: @unchecked Sendable {
     public func decode(_ packet: Data) throws -> [Float]? {
         guard !packet.isEmpty,packet.count<=4096 else{return nil}
         lock.lock();defer{lock.unlock()}
-        let decoded=packet.withUnsafeBytes { raw in
-            output.withUnsafeMutableBufferPointer { dest in
-                opus_decode_float(decoder,raw.bindMemory(to:UInt8.self).baseAddress,Int32(raw.count),dest.baseAddress,5760,0)
+        let decoded: Int32 = packet.withUnsafeBytes { raw in
+            output.withUnsafeMutableBufferPointer { dest -> Int32 in
+                // libopus marks the PCM pointer nonnull in its public headers.
+                // Both buffers must remain valid for the duration of the call.
+                guard let input = raw.bindMemory(to: UInt8.self).baseAddress,
+                      let pcm = dest.baseAddress else { return -1 } // OPUS_BAD_ARG
+                return opus_decode_float(decoder, input, Int32(raw.count), pcm, 5760, 0)
             }
         }
         guard decoded>=0 else{throw DecoderError.decodeFailed(decoded)}

@@ -8,14 +8,14 @@ if [[ "$(uname -s)" == Darwin ]]; then
   header="$prefix/include/opus/opus.h"
   lib="$prefix/lib/libopus.dylib"
 else
-  # Linux host fallback uses the documented C ABI when development headers are absent.
+  # Linux host fallback uses the documented C ABI with the same nonnull PCM contract as upstream.
   header="$work/opus.h"
   cat > "$header" <<'HEADERS'
 #include <stdint.h>
 typedef struct OpusDecoder OpusDecoder;
 OpusDecoder *opus_decoder_create(int32_t Fs, int channels, int *error);
 void opus_decoder_destroy(OpusDecoder *st);
-int opus_decode_float(OpusDecoder *st, const unsigned char *data, int32_t len, float *pcm, int frame_size, int decode_fec);
+int opus_decode_float(OpusDecoder *st, const unsigned char *data, int32_t len, float * _Nonnull pcm, int frame_size, int decode_fec);
 HEADERS
   lib=$(ldconfig -p | awk '/libopus\.so\.0 / && !found {print $NF;found=1}')
 fi
