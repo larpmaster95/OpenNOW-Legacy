@@ -86,6 +86,10 @@ public final class NvstDtlsTransport: @unchecked Sendable {
     private var hasFailed = false
     private var nextPunchAt = DispatchTime.now()
     private var _applicationDatagrams: UInt64 = 0
+    private var _stunReceived: UInt64 = 0, _dtlsReceived: UInt64 = 0, _punchesSent: UInt64 = 0, _punchFailures: UInt64 = 0
+    var mediaHealthCounters: (stun: UInt64, dtls: UInt64, punches: UInt64, failures: UInt64) {
+        lock.legacyWithLock { (_stunReceived,_dtlsReceived,_punchesSent,_punchFailures) }
+    }
 
     /// DTLS application records delivered after the handshake — every one of these is an SCTP
     /// packet. Zero means the association is not exchanging anything, whatever its state says.
@@ -232,7 +236,12 @@ public final class NvstDtlsTransport: @unchecked Sendable {
                 } else if !isHandshakeComplete {
                     try advanceHandshake(received: nil)
                 }
-                if isHandshakeComplete { try drainApplicationData() }
+                if isHandshakeComplete {
+                    // Completion can also occur while draining pending records without a fresh
+                    // datagram. Always notify the SCTP/audio owner before delivering app data.
+                    reportCompletionOnce()
+                    try drainApplicationData()
+                }
             } catch {
                 reportFailure(error)
                 return
@@ -244,6 +253,7 @@ public final class NvstDtlsTransport: @unchecked Sendable {
     private func deliver(_ datagram: Data) throws {
         switch NvstBundleDatagramDemux.classify(datagram) {
         case .dtls:
+            lock.legacyWithLock { _dtlsReceived &+= 1 }
             guard !isHandshakeComplete else {
                 try handshakeLock.legacyWithLock { try handshake.feedDatagram(datagram) }
                 return
@@ -254,6 +264,7 @@ public final class NvstDtlsTransport: @unchecked Sendable {
         case .srtp(let audio):
             onSecureAudio?(audio)
         case .stun:
+            lock.legacyWithLock { _stunReceived &+= 1 }
             // The seat never pings back, so there is nothing to answer; the classification exists
             // so this is never handed to the record layer.
             break
@@ -279,7 +290,10 @@ public final class NvstDtlsTransport: @unchecked Sendable {
                                                             localUfrag: natt.localUfrag,
                                                             remotePassword: natt.integrityKey,
                                                             transactionID: NvstBundleNattPunch.transactionID()) else { continue }
-            try? sendDatagram(request)
+            do {
+                try sendDatagram(request)
+                lock.legacyWithLock { _punchesSent &+= 1 }
+            } catch { lock.legacyWithLock { _punchFailures &+= 1 } }
         }
     }
 

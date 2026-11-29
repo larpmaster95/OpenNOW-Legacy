@@ -44,6 +44,9 @@ public enum NvstReceiveEvent: Sendable {
 
 public struct NvstReceiverStats: Equatable, Sendable {
     public var authenticatedPackets: UInt64 = 0
+    public var unprotectFailures: UInt64 = 0
+    public var parseFailures: UInt64 = 0
+    public var replayFailures: UInt64 = 0
     public var fecPackets: UInt64 = 0
     public var droppedPackets: UInt64 = 0
     /// Packets that arrived ahead of the delivery head — a lower sequence was still missing.
@@ -320,9 +323,11 @@ public final class NvstVideoReceiver: @unchecked Sendable {
             unprotected = try unprotect(datagram)
             stageNanoseconds.unprotect += DispatchTime.now().uptimeNanoseconds - stageStart
         } catch NvstRtpParseError.replayed {
+            stats.replayFailures += 1
             stats.droppedPackets += 1
             return [.dropped(.replayed)]
         } catch {
+            stats.unprotectFailures += 1
             stats.droppedPackets += 1
             return [.dropped(.unprotectFailed)]
         }
@@ -335,6 +340,7 @@ public final class NvstVideoReceiver: @unchecked Sendable {
             packet = try NvstVideoPacketParser.parse(plaintext, header: unprotected.header)
             stageNanoseconds.parse += DispatchTime.now().uptimeNanoseconds - parseStart
         } catch {
+            stats.parseFailures += 1
             stats.droppedPackets += 1
             return [.dropped(.malformedPacket)]
         }

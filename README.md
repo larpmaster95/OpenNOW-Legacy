@@ -1,3 +1,7 @@
+# V0.7.2 native NVST startup and diagnostics
+
+**Read [README-0.7.2.md](README-0.7.2.md) first.**
+
 # V0.7.1 native NVST candidate
 
 **Read [README-0.7.1.md](README-0.7.1.md) first for the current implementation, build requirements and unverified areas.** Older notes below are retained as project history.

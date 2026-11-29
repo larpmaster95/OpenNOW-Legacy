@@ -17,6 +17,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private var socket: WebSocket?, factory: RTCPeerConnectionFactory?, peer: RTCPeerConnection?, track: RTCVideoTrack?
     private var nvstRuntime: LegacyNvstRuntime?
     private var nativeInputReady = false
+    private var nativeHealth = "Waiting for media counters"
     private var pollWork: DispatchWorkItem?
     private var pollPolicy = SessionPollingPolicy()
     private var allocation: CloudAllocation?, heartbeat: Timer?, closed = false, connected = false, answerSent = false, remoteReady = false
@@ -77,7 +78,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     }
     private func connectNative(_ value: CloudAllocation, route: SessionConnectionPolicy.Route) {
         status.text = "Native NVST seat allocated. Preparing media…"
-        let runtime=LegacyNvstRuntime(endpoint:route.url,id:value.id,profile:profile,progress:{[weak self] message in DispatchQueue.main.async{guard let self=self,!self.closed else{return};self.status.text=message}},frame:{[weak video=self.video,weak probe=self.probe] frame in video?.renderFrame(frame);probe?.renderFrame(frame)},ready:{[weak self] in DispatchQueue.main.async{guard let self=self,!self.closed else{return};self.connected=true;self.mediaStarted=Date();self.status.text="NVST PLAY accepted; waiting for decoded video…"}},audio:{[weak self] message in DispatchQueue.main.async{self?.audioStatus=message}},input:{[weak self] ready in DispatchQueue.main.async{self?.nativeInputReady=ready}},failure:{[weak self] message in DispatchQueue.main.async{self?.fail(message)}})
+        let runtime=LegacyNvstRuntime(endpoint:route.url,id:value.id,profile:profile,progress:{[weak self] message in DispatchQueue.main.async{guard let self=self,!self.closed else{return};self.status.text=message}},frame:{[weak video=self.video,weak probe=self.probe] frame in video?.renderFrame(frame);probe?.renderFrame(frame)},ready:{[weak self] in DispatchQueue.main.async{guard let self=self,!self.closed else{return};self.connected=true;self.mediaStarted=Date();self.status.text="NVST control ready; waiting for decoded video…"}},audio:{[weak self] message in DispatchQueue.main.async{self?.audioStatus=message}},input:{[weak self] ready in DispatchQueue.main.async{self?.nativeInputReady=ready}},health:{[weak self] message in DispatchQueue.main.async{self?.nativeHealth=message}},failure:{[weak self] message in DispatchQueue.main.async{self?.fail(message)}})
         nvstRuntime=runtime;runtime.start()
     }
     private func connect(_ value: CloudAllocation, route: SessionConnectionPolicy.Route) {
@@ -195,7 +196,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         guard mediaStarted != nil else{return}
         let inputReady = nvstRuntime != nil ? nativeInputReady : inputPrimed && (!partialPad || partial != nil)
         if count>0 { pad.isHidden = !controlsVisible; status.isHidden = !showStats && inputReady && now.timeIntervalSince(lastFrameArrival)<5; status.text = "Decoded \(w)×\(h) • ~\(Int(fps.rounded())) FPS • input \(inputReady ? "ready" : "waiting")\n\(muted ? "Muted" : audioStatus)"; if now.timeIntervalSince(lastFrameArrival)>=5 { status.text = (status.text ?? "") + "\nNo new video frames for 5s" } }
-        else if nvstRuntime != nil {status.isHidden=false;status.text="NVST PLAY accepted • waiting for video\n\(audioStatus)"}
+        else if nvstRuntime != nil {status.isHidden=false;status.text="NVST control ready • waiting for video\n\(nativeHealth)\n\(audioStatus)"}
         else { status.isHidden=false; status.text = "\(connected ? "ICE connected" : "Negotiating ICE") • no decoded frames\nVideo track: \(track == nil ? "waiting" : "received") • Audio track: \(audioTrack == nil ? "waiting" : "received")\n\(audioStatus)"; if now.timeIntervalSince(mediaStarted ?? now)>60 { status.text = (status.text ?? "") + "\nNo video after 60s. End and try Balanced." } }
     }
     private func fail(_ message: String) {

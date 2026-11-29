@@ -15,10 +15,12 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     private var generation:UInt64=0, lastPing=Date.distantPast,lastKeyframe=Date.distantPast,lastQos=Date.distantPast
     private var qosSequence:UInt32=0,lastQosBytes:UInt64=0,lastDelay:UInt32=0,lastAudio=Date.distantPast
     private var startedAt=Date(),lastFrameAt=Date(), gotFrame=false
+    private var deliveredFrames: UInt64=0
+    private var playOutcome="not reached"
     private let endpoint:String,id:String,profile:StreamVideoProfile
-    private let onProgress:(String)->Void,onFrame:(RTCVideoFrame)->Void,onReady:()->Void,onAudio:(String)->Void,onInput:(Bool)->Void,onError:(String)->Void
-    init(endpoint:String,id:String,profile:StreamVideoProfile,progress:@escaping(String)->Void,frame:@escaping(RTCVideoFrame)->Void,ready:@escaping()->Void,audio:@escaping(String)->Void,input:@escaping(Bool)->Void,failure:@escaping(String)->Void){
-        self.endpoint=endpoint;self.id=id;self.profile=profile;onProgress=progress;onFrame=frame;onReady=ready;onAudio=audio;onInput=input;onError=failure
+    private let onProgress:(String)->Void,onFrame:(RTCVideoFrame)->Void,onReady:()->Void,onAudio:(String)->Void,onInput:(Bool)->Void,onHealth:(String)->Void,onError:(String)->Void
+    init(endpoint:String,id:String,profile:StreamVideoProfile,progress:@escaping(String)->Void,frame:@escaping(RTCVideoFrame)->Void,ready:@escaping()->Void,audio:@escaping(String)->Void,input:@escaping(Bool)->Void,health:@escaping(String)->Void,failure:@escaping(String)->Void){
+        self.endpoint=endpoint;self.id=id;self.profile=profile;onProgress=progress;onFrame=frame;onReady=ready;onAudio=audio;onInput=input;onHealth=health;onError=failure
     }
     private var stopped:Bool{lock.lock();defer{lock.unlock()};return cancelled}
     func start(){worker.async{[weak self] in self?.run()}}
@@ -32,6 +34,7 @@ final class LegacyNvstRuntime: @unchecked Sendable {
                 guard let self=self,!self.stopped else{throw LegacyNvstCancelled()};try self.startVideo(handoff)
             },onAnnounceReady:{[weak self] _ in guard let self=self,!self.stopped else{throw LegacyNvstCancelled()};self.receiver?.beginHolePunch();Thread.sleep(forTimeInterval:0.06)})
             control=negotiated
+            playOutcome=negotiated.steps.contains("play") ? "PLAY 200" : negotiated.steps.contains("play-455") ? "PLAY 455 (ANNOUNCE-only)" : "PLAY skipped by seat"
             guard !stopped else{shutdown();return}
             startedAt=Date();lock.legacyWithLock { lastFrameAt=Date() };onReady();startTimer()
         }catch{
@@ -55,7 +58,7 @@ final class LegacyNvstRuntime: @unchecked Sendable {
             let frame=RTCVideoFrame(buffer:RTCCVPixelBuffer(pixelBuffer:buffer),rotation:._0,timeStampNs:Int64(seconds*1_000_000_000))
             frame.timeStamp=Int32(truncatingIfNeeded:CMTimeConvertScale(time,timescale:90000,method:.default).value)
             self.onFrame(frame)
-            self.lock.lock();self.gotFrame=true;self.lastFrameAt=Date();self.lock.unlock()
+            self.lock.lock();self.gotFrame=true;self.deliveredFrames &+= 1;self.lastFrameAt=Date();self.lock.unlock()
         }
         let pipeline=NvstVideoPipeline(decoder:decoder,clock:clock,frameTimeMicroseconds:UInt32(1_000_000/max(1,profile.fps)),displayVsyncMicroseconds:16667,logger:nil,mediaSink:nil,onKeyframeNeeded:{[weak self] in self?.enqueue(g){$0.requestKeyframe()}},onFatalDecodeError:{[weak self] _ in self?.enqueue(g){$0.fail("Native H.264 decoding failed repeatedly.")}})
         self.pipeline=pipeline
@@ -78,7 +81,10 @@ final class LegacyNvstRuntime: @unchecked Sendable {
             let native=NvstNativeBundle(handoff:handoff,identity:try NvstDtlsIdentity(),logger:nil);bundle=native;let g=generation
             feedback.configure(channelWriter:{[weak native] data in _=native?.sendFeedback(data)},senderSSRC:NvstVideoReceiver.clientSSRC,mediaSSRC:0)
             native.onControlChannelOpen={[weak self] in self?.enqueue(g){ s in _=s.bundle?.sendControl(.windowStateChange());_=s.bundle?.sendControl(.systemStateChange());s.requestKeyframe() }}
-            native.onFeedbackChannelOpen={[weak self] in self?.enqueue(g){$0.feedback.start()}}
+            native.onFeedbackChannelOpen={[weak self] in self?.enqueue(g){ s in
+                if let ssrc=s.receiver?.stats.boundSSRC { s.feedback.updateMediaSSRC(ssrc) }
+                s.feedback.start();s.requestKeyframe()
+            }}
             native.onInputProtocolNegotiated={[weak self] _ in self?.enqueue(g){$0.activateInput()}}
             native.onFailure={[weak self] _ in self?.enqueue(g){$0.fail("Native NVST DTLS, SCTP or audio bundle failed.")}}
             native.onSeatTermination={[weak self] _ in self?.enqueue(g){$0.fail("NVIDIA ended the native session.")}}
@@ -94,14 +100,16 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     private func tick(){
         guard !stopped else{shutdown();return};let now=Date()
         lock.lock();let pad=latestPad,connected=padConnected,muted=mute,seen=gotFrame,last=lastFrameAt;lock.unlock()
-        if now.timeIntervalSince(startedAt)>60 && (!seen || now.timeIntervalSince(last)>60){fail("NVST did not deliver a decoded video frame within 60 seconds.");return}
+        if now.timeIntervalSince(startedAt)>60 && (!seen || now.timeIntervalSince(last)>60){
+            fail((seen ? "NVST video stopped for 60 seconds." : "NVST did not deliver a decoded video frame within 60 seconds."));return
+        }
         guard let bundle=bundle else{return}
         if !activated && bundle.isInputReady {activateInput()}
         if activated {sendPad(pad,connected:connected)}
         if now.timeIntervalSince(lastPing)>=3{lastPing=now;_=bundle.sendControl(.pingBackAck(streamValue:UInt32(truncatingIfNeeded:receiver?.feedbackCounters.framesEmitted ?? 0)))}
         if let ssrc=receiver?.stats.boundSSRC{feedback.updateMediaSSRC(ssrc)}
         if now.timeIntervalSince(lastQos)>=NvstQosReport.interval{lastQos=now;sendQos()}
-        if now.timeIntervalSince(lastAudio)>=1{lastAudio=now;bundle.setRemoteAudioMuted(muted);if let a=bundle.audioReception(){onAudio("NVST audio: \(a.packets) packets • \(a.samples) samples")};if now.timeIntervalSince(last)>5{requestKeyframe()}}
+        if now.timeIntervalSince(lastAudio)>=1{lastAudio=now;onHealth(mediaHealth().compact);bundle.setRemoteAudioMuted(muted);if let a=bundle.audioReception(){onAudio("NVST audio: \(a.packets) packets • \(a.samples) samples")};if now.timeIntervalSince(last)>5{requestKeyframe()}}
     }
     private func sendQos(){
         guard let bundle=bundle,let receiver=receiver else{return}
@@ -124,8 +132,33 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     }
     func updatePad(_ state:LegacyPadState,connected:Bool){lock.lock();latestPad=state;padConnected=connected;lock.unlock()}
     func setMuted(_ value:Bool){lock.lock();mute=value;lock.unlock()}
-    private func requestKeyframe(){guard Date().timeIntervalSince(lastKeyframe)>=0.25 else{return};lastKeyframe=Date();if bundle?.sendControl(.idrRequest()) != true {receiver?.requestKeyframe()};if bundle?.isFeedbackChannelOpen==true{feedback.requestKeyframe()}}
+    private func requestKeyframe(){
+        guard Date().timeIntervalSince(lastKeyframe)>=0.25 else{return};lastKeyframe=Date()
+        if bundle?.sendControl(.idrRequest()) != true {receiver?.requestKeyframe()}
+        if bundle?.isFeedbackChannelOpen==true{
+            if let ssrc=receiver?.stats.boundSSRC {feedback.updateMediaSSRC(ssrc)}
+            // Upstream sends immediate PLI as well as arming the next periodic feedback tick.
+            try? feedback.sendKeyframeRequestNow();feedback.requestKeyframe()
+        }
+    }
+    private func mediaHealth()->NvstMediaHealth {
+        var h=NvstMediaHealth();h.play=playOutcome
+        h.rendered=lock.legacyWithLock {deliveredFrames}
+        if let b=bundle {
+            h.dtls=b.isDTLSReady;h.control=b.isControlChannelOpen;h.feedback=b.isFeedbackChannelOpen;h.input=b.isInputReady;h.sctpPackets=b.receivedSCTPPackets
+            let wire=b.mediaHealthCounters;h.bundleStun=wire.stun;h.bundleDTLSPackets=wire.dtls;h.bundlePunches=wire.punches;h.bundleSendFailures=wire.failures
+            if let audio=b.audioReception(){h.audioPackets=audio.packets;h.audioSamples=audio.samples}
+        }
+        if let r=receiver {
+            let wire=r.inbound,video=r.stats
+            h.udp=wire.total;h.stunOK=wire.stunSuccessResponses;h.rtp=wire.rtp;h.punches=wire.punchesSent;h.sendErrors=wire.sendFailures;h.sendErrno=wire.firstSendError
+            h.authenticated=video.authenticatedPackets;h.unprotectErrors=video.unprotectFailures;h.parseErrors=video.parseFailures;h.replayErrors=video.replayFailures;h.frames=video.framesEmitted;h.keyframes=video.keyframesEmitted
+        }
+        h.missingSets=pipeline?.snapshot.missingParameterSetFrames ?? 0
+        if let d=decoder?.diagnostics {h.submitted=d.submitted;h.decoded=d.decoded;h.rejected=d.rejected;h.decoderStatus=d.status;h.decoderFailure=d.failure}
+        return h
+    }
     func cancel(){lock.lock();let was=cancelled;cancelled=true;lock.unlock();if !was{worker.async{[self] in shutdown()}}}
-    private func fail(_ message:String){let shouldReport = !stopped;lock.lock();cancelled=true;lock.unlock();shutdown();if shouldReport{onError(message)}}
+    private func fail(_ message:String){let shouldReport = !stopped;let report=(receiver != nil || bundle != nil) ? message+"\n\n"+mediaHealth().report : message;lock.lock();cancelled=true;lock.unlock();shutdown();if shouldReport{onError(report)}}
     private func shutdown(){timer?.cancel();timer=nil;if activated{sendPad(LegacyPadState(),connected:false)};activated=false;feedback.stop();receiver?.stop();receiver=nil;pipeline?.stop();pipeline=nil;decoder?.invalidate();decoder=nil;bundle?.close();bundle=nil;reserver?.release();reserver=nil;let session=control;control=nil;session?.release("client ended")}
 }

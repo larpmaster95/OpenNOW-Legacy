@@ -38,5 +38,5 @@ jobs:
       - run: bash scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenNOWLegacy-v0.7.1-unsigned
+          name: OpenNOWLegacy-v0.7.2-unsigned
           path: dist/OpenNOWLegacy-unsigned.ipa

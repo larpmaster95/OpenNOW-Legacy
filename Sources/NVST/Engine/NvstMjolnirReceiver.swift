@@ -185,9 +185,14 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
     /// the transport calls this from the ANNOUNCE-ready hook, before PLAY goes out.
     public func beginHolePunch() {
         guard handoff.iceCredentials != nil else { return }
-        queue.async { [weak self] in
-            guard let self, pingTimer == nil else { return }
+        // This is called from the RTSP negotiation worker, not the receive queue.
+        // Wait until the first send attempt is actually made before the worker sends PLAY.
+        // A scheduled timer plus a sleep does not guarantee that ordering on a busy A7/A8.
+        queue.sync {
+            guard !isStopRequested, pingTimer == nil else { return }
             punchStartedAt = Date()
+            guard let credentials = handoff.iceCredentials else { return }
+            sendHolePunch(credentials: credentials)
             startHolePunch(interval: Self.pingIntervalBeforeConnection)
         }
     }
@@ -554,7 +559,7 @@ extension NvstMjolnirReceiver {
         guard let credentials = handoff.iceCredentials, !isStopRequested else { return }
         pingTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(5))
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
             self?.sendHolePunch(credentials: credentials)
         }

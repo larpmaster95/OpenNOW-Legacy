@@ -122,6 +122,9 @@ public final class NvstNativeBundle: @unchecked Sendable {
     /// as the track count on this transport.
     public var remoteAudioTrackCount: Int { audioChannelCount }
 
+    public var isDTLSReady: Bool { transport?.isHandshakeComplete ?? false }
+    public var receivedSCTPPackets: UInt64 { association?.inboundPackets ?? 0 }
+    var mediaHealthCounters: (stun: UInt64, dtls: UInt64, punches: UInt64, failures: UInt64) { transport?.mediaHealthCounters ?? (0,0,0,0) }
     public var isControlChannelOpen: Bool { association?.isChannelOpen(Self.controlStream) ?? false }
     public var isFeedbackChannelOpen: Bool { association?.isChannelOpen(Self.feedbackStream) ?? false }
     public var isInputChannelOpen: Bool { association?.isChannelOpen(Self.inputStream) ?? false }

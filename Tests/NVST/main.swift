@@ -95,3 +95,50 @@ func testNegotiation()throws{
 try testCrypto()
 try testDTLS()
 try testNegotiation()
+
+// Packet framing follows the original iOS NvstReceiverFixtures and NvstVideoPacketTests.
+func testEncryptedVideo() throws {
+    for profile in [NVSTSrtpProfile.aeadAes128Gcm,.aeadAes128Gcm8,.aeadAes256Gcm,.aeadAes256Gcm8] {
+        let ssrc: UInt32=0x11223344
+        let handoff=NVSTVideoHandoff(clientUDPPort:0,videoPeerIP:"192.0.2.20",videoPeerPort:5004,srtpProfile:profile,srtpAESKey:Data(repeating:0xab,count:profile.masterKeyLength),srtpSalt:Data(repeating:0x9e,count:profile.masterSaltLength),codec:.h264,rtpPayloadType:96,rtpSSRC:ssrc,reorderWindowPackets:32,maxAccessUnitBytes:2*1024*1024,timeoutMilliseconds:5000,pingVersion:nil,pingPayload:"PING",mjolnirUDPPort:0,iceCredentials:nil)
+        let receiver=try NvstVideoReceiver(handoff:handoff)
+        let key=try SrtpKeyDerivation.derive(key:handoff.srtpAESKey,salt:handoff.srtpSalt,label:0,length:profile.masterKeyLength)
+        let salt=try SrtpKeyDerivation.derive(key:handoff.srtpAESKey,salt:handoff.srtpSalt,label:2,length:12)
+        let cipher=try SrtpGcm8(key:key)
+        func packet(_ sequence:UInt16,_ flags:UInt8,_ media:[UInt8]) throws -> Data {
+            var header=Data([0x90,0xe0,UInt8(sequence>>8),UInt8(sequence&0xff),1,2,3,4,0x11,0x22,0x33,0x44,0x47,0x53,0,4])
+            for word in [UInt32(sequence)<<8,100,UInt32(flags),0] {
+                header.append(contentsOf:withUnsafeBytes(of:word.littleEndian){Array($0)})
+            }
+            let nonce=try SrtpKeyDerivation.gcmIV(sessionSalt:salt,ssrc:ssrc,rolloverCounter:0,sequenceNumber:sequence)
+            return header + (try cipher.seal(iv:nonce,aad:header,plaintext:Data(media),tagLength:profile.authenticationTagLength))
+        }
+        let start=try packet(10,5,[1,0,0,2,0,0,0,1,0x65]),mid=try packet(11,1,[0x10,0x20]),end=try packet(12,3,[0x80,0x90])
+        var damaged=start;damaged[damaged.count-1] ^= 1
+        _=receiver.process(datagram:damaged)
+        check(receiver.snapshot.unprotectFailures==1,"tampered SRTP video counter")
+        let events=receiver.process(datagram:start)+receiver.process(datagram:mid)+receiver.process(datagram:end)
+        let frames=events.compactMap { event -> NvstAccessUnit? in if case .frame(let f)=event{return f};return nil }
+        check(frames.count==1 && frames.first?.bytes==Data([0,0,0,1,0x65,0x10,0x20,0x80,0x90]),"encrypted frame reassembly \(profile)")
+        check(receiver.snapshot.authenticatedPackets==3 && receiver.snapshot.keyframesEmitted==1,"video authentication/frame counters")
+        _=receiver.process(datagram:start)
+        check(receiver.snapshot.replayFailures==1,"replayed video counter")
+    }
+    print("PASS: encrypted Mjolnir packets through actual SRTP video receiver and frame assembler (4 profiles); tamper/replay rejected")
+}
+func testMediaHealth() {
+    var h=NvstMediaHealth()
+    check(h.diagnosis.contains("DTLS not established"),"no DTLS diagnostic")
+    h.dtls=true;check(h.diagnosis.contains("SCTP"),"control diagnostic")
+    h.control=true;check(h.diagnosis.contains("No datagrams"),"UDP diagnostic")
+    h.udp=10;h.stunOK=10;check(h.diagnosis.contains("non-video"),"STUN-only diagnostic")
+    h.rtp=10;h.unprotectErrors=10;check(h.diagnosis.contains("SRTP"),"SRTP diagnostic")
+    h.authenticated=1;check(h.diagnosis.contains("reassembly"),"frame assembly diagnostic")
+    h.frames=1;h.missingSets=1;check(h.diagnosis.contains("SPS/PPS"),"missing SPS/PPS diagnostic")
+    h.submitted=1;h.decoderStatus = -12909;check(h.diagnosis.contains("VideoToolbox") && h.report.contains("-12909"),"decoder diagnostic")
+    h.decoded=1;check(h.diagnosis.contains("rendering"),"delivery diagnostic")
+    h.rendered=1;check(h.diagnosis.contains("stall"),"frame stall diagnostic")
+    print("PASS: media health separates DTLS, SCTP, UDP, SRTP, frame assembly, decoder and delivery")
+}
+try testEncryptedVideo()
+testMediaHealth()
