@@ -64,7 +64,7 @@ enum CloudCatalogWire {
     static func headers(_ endpoint: Endpoint, token: String, client: String, device: String) -> [String:String] {
         switch endpoint {
         case .publicInfo, .publicCatalog:
-            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.1 (iOS)"]
+            return ["Accept":"application/json", "Content-Type":"application/json", "User-Agent":"OpenNOWLegacy/0.4.2 (iOS)"]
         case .serverInfo, .authenticated:
             var headers = ["Accept":"application/json", "Authorization":"GFNJWT \(token)", "nv-client-id":"ec7e38d4-03af-4b58-b131-cfb0495903ab", "nv-client-type":"BROWSER", "nv-client-version":"2.0.88.129", "nv-client-streamer":"WEBRTC", "nv-device-os":"WINDOWS", "nv-device-type":"DESKTOP", "User-Agent":upstreamAgent]
             if endpoint == .authenticated {
@@ -103,8 +103,28 @@ enum CloudCatalogWire {
     }
     """
 }
-// Only expose bounded numeric provider codes and coarse error categories, never raw response text.
+// Only expose bounded codes, machine status labels and coarse categories, never raw response text.
 enum CloudSessionDiagnostics {
+    static func vendorCode(_ value: Any?) -> UInt32? {
+        let code: UInt32?
+        if let raw = value as? String {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 12 else { return nil }
+            if text.lowercased().hasPrefix("0x") { code = UInt32(text.dropFirst(2), radix: 16) }
+            else if text.hasPrefix("-") { code = Int32(text).map { UInt32(bitPattern: $0) } }
+            else if text.utf8.allSatisfy({ (48...57).contains($0) }) { code = UInt32(text) }
+            else { code = UInt32(text, radix: 16) }
+        } else if let n = SessionConnectionPolicy.integer(value) {
+            code = UInt32(exactly: n) ?? Int32(exactly: n).map { UInt32(bitPattern: $0) }
+        } else { code = nil }
+        return code == 0 ? nil : code
+    }
+    static func machineLabel(_ value: Any?) -> String? {
+        guard let text = value as? String, text.count <= 96,
+              text.range(of: "^[A-Z][A-Z0-9_]{2,64}( [A-F0-9]{8})?$", options: .regularExpression) != nil,
+              !text.contains("\n"), !text.contains("\r"), text.contains("_") else { return nil }
+        return text
+    }
     static func details(_ data: Data?) -> String {
         guard let data = data, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any] else { return "\nProvider returned no structured error (\(data?.count ?? 0) bytes)." }
         return details(json)
@@ -116,6 +136,10 @@ enum CloudSessionDiagnostics {
         for (label, value) in [("Provider status", status["statusCode"]), ("Provider error", status["errorCode"] ?? error["code"] ?? json["errorCode"])] {
             if let code = SessionConnectionPolicy.integer(value), (-999999999...999999999).contains(code) { fields.append("\(label): \(code)") }
         }
+        if let label = machineLabel(status["statusDescription"]) { fields.append("Provider description: " + label) }
+        let session = json["session"] as? [String:Any] ?? [:]
+        if let code = vendorCode(status["unifiedErrorCode"]) { fields.append(String(format: "Unified error: 0x%08X", code)) }
+        if let code = vendorCode(session["errorCode"]) { fields.append(String(format: "Session error: 0x%08X", code)) }
         let text = [status["statusDescription"], error["message"], json["message"], json["error"]].compactMap { $0 as? String }.joined(separator: " ").lowercased()
         let categories = [("age", "Age or account eligibility"), ("parental", "Parental controls"), ("membership", "Membership"), ("entitlement", "Entitlement"), ("region", "Region"), ("capacity", "Capacity"), ("resolution", "Resolution"), ("app id", "Launch ID"), ("appid", "Launch ID"), ("session limit", "Session limit"), ("token", "Authentication"), ("invalid", "Invalid request")]
         if let category = categories.first(where: { text.contains($0.0) }) { fields.append("Provider category: " + category.1) }
@@ -154,7 +178,7 @@ final class CloudAPI {
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
                 guard (200...299).contains(response.statusCode) else {
-                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.1)" : ""
+                    let details = endpoint == .session ? CloudSessionDiagnostics.details(data) + "\nTransport profile: browser / WebRTC (0.4.2)" : ""
                     throw CloudFailure(message: "\(stage): HTTP \(response.statusCode).\(details)", status: response.statusCode)
                 }
                 if response.statusCode == 204 || method == "DELETE" { return [:] }

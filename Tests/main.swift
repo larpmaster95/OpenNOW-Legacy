@@ -137,7 +137,7 @@ testStart(sessionVariant, handler: { request in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
-    precondition(message.contains("browser / WebRTC (0.4.1)"))
+    precondition(message.contains("browser / WebRTC (0.4.2)"))
     precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
@@ -166,3 +166,13 @@ precondition(Array(padEncoder.packet(LegacyPadState(),connected:false,partial:tr
 precondition(Array(padEncoder.packet(LegacyPadState(),connected:false,partial:false,time:padTime))[20...21].allSatisfy{$0==0})
 precondition(!padEncoder.handshake(Data([1,2,3])) && LegacyPadState.axis(-2) == -32768 && LegacyPadState.axis(2) == 32767 && LegacyPadState.axis(.nan) == 0)
 print("PASS: gamepad wire framing, handshake, sequence, disconnect, axis saturation")
+
+let status4 = CloudSessionDiagnostics.details(["requestStatus":["statusCode":4,"statusDescription":"INTERNAL_ERROR_STATUS","unifiedErrorCode":3237290244],"session":["errorCode":"4AF1201E"],"token":"secret"])
+precondition(status4.contains("Provider status: 4") && status4.contains("INTERNAL_ERROR_STATUS"))
+precondition(status4.contains("Unified error: 0xC0F52104") && status4.contains("Session error: 0x4AF1201E") && !status4.contains("secret"))
+precondition(CloudSessionDiagnostics.vendorCode("0xFFFFFFFF") == UInt32.max)
+precondition(CloudSessionDiagnostics.vendorCode(-1) == UInt32.max)
+precondition(CloudSessionDiagnostics.vendorCode("0") == nil && CloudSessionDiagnostics.vendorCode(true) == nil)
+precondition(CloudSessionDiagnostics.machineLabel("INTERNAL_ERROR_STATUS 4AF1201E") != nil)
+precondition(CloudSessionDiagnostics.machineLabel("TOKEN private text") == nil)
+print("PASS: status 4 diagnostics, full-width unified/session error codes and safe status labels")

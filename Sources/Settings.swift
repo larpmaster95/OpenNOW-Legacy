@@ -8,7 +8,7 @@ struct StreamPreset: Codable, Equatable {
     let bitrateMbps: Int
     static let choices = [StreamPreset(name: "Low data", width: 640, height: 360, fps: 30, bitrateMbps: 3), StreamPreset(name: "Balanced", width: 1280, height: 720, fps: 30, bitrateMbps: 8), StreamPreset(name: "Performance", width: 1280, height: 720, fps: 60, bitrateMbps: 12), StreamPreset(name: "Full HD", width: 1920, height: 1080, fps: 60, bitrateMbps: 20)]
     static var selected: Int {
-        get { let value = UserDefaults.standard.integer(forKey: "streamPreset"); return choices.indices.contains(value) ? value : 0 }
+        get { guard UserDefaults.standard.object(forKey: "streamPreset") != nil else { return 1 }; let value = UserDefaults.standard.integer(forKey: "streamPreset"); return choices.indices.contains(value) ? value : 1 }
         set { if choices.indices.contains(newValue) { UserDefaults.standard.set(newValue, forKey: "streamPreset") } }
     }
 }
