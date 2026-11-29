@@ -96,3 +96,7 @@ Or register a trusted self-hosted GitHub Actions macOS runner with Xcode 15.4 an
 ## Validation
 
 On Linux: Foundation source type-check and fixture tests passed for public catalog, OAuth parser, authenticated catalog, pagination, variant IDs, readiness/ads, signaling URL and SDP bitrate. All Swift source files passed parsing. No macOS SDK is available in the development environment; UIKit/WebRTC/Starscream type-check, Xcode project generation, actual IPA build of this release, streaming, audio, and device testing are pending. No credentials were used. This is not a verified functional stream.
+
+## V0.4.5 CI hotfix
+
+The macOS URLProtocol mock may not retain `URLRequest.httpBody`. The session JSON assertions now inspect the fully serialized request immediately before URLSession dispatch, via a hook compiled only in the test executable (`LEGACY_TESTING`). The URLProtocol mock still validates headers, response handling and request counts. No production session payload, authorization, streaming behavior or version numbers changed.

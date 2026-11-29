@@ -117,7 +117,7 @@ precondition(sessionBody["secureRTSPSupported"] as? Bool == false)
 let metadata = Dictionary(uniqueKeysWithValues: (sessionBody["metaData"] as! [[String:String]]).map { ($0["key"]!, $0["value"]!) })
 precondition(Set(metadata.keys) == Set(["wssignaling","SubSessionId","surroundAudioInfo","GSStreamerType"]))
 precondition(metadata["GSStreamerType"] == "WebRTC" && metadata["wssignaling"] == "1" && UUID(uuidString:metadata["SubSessionId"] ?? "") != nil)
-func testStart(_ variant: LaunchVariant, handler: @escaping (URLRequest) -> (Int, [String:Any]), check: (Result<CloudAllocation,Error>) -> Void) {
+func testStart(_ variant: LaunchVariant, inspect: ((URLRequest) -> Void)? = nil, handler: @escaping (URLRequest) -> (Int, [String:Any]), check: (Result<CloudAllocation,Error>) -> Void) {
     CatalogStub.handler = { request in
         if request.url!.path == "/userinfo" {
             precondition(request.value(forHTTPHeaderField:"Authorization") == "Bearer access-fixture")
@@ -129,6 +129,7 @@ func testStart(_ variant: LaunchVariant, handler: @escaping (URLRequest) -> (Int
     let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CatalogStub.self]
     let session = URLSession(configuration: config)
     let api = CloudAPI(LegacyTokens(accessToken:"access-fixture", idToken:"id-fixture", expiresAt:Date().addingTimeInterval(100)), device:"device", http:session)
+    api.inspectRequestForTests = inspect
     var output: Result<CloudAllocation,Error>?
     api.start(sessionGame, variant: variant, profile: profile) { output = $0 }
     let deadline = Date().addingTimeInterval(5)
@@ -137,7 +138,21 @@ func testStart(_ variant: LaunchVariant, handler: @escaping (URLRequest) -> (Int
     check(result); session.invalidateAndCancel()
 }
 calls = 0
-testStart(sessionVariant, handler: { request in
+var inspectedSessionBodies = 0
+testStart(sessionVariant, inspect: { request in
+    guard request.httpMethod == "POST", request.url?.path == "/v2/session" else { return }
+    inspectedSessionBodies += 1
+    guard let bytes = request.httpBody,
+          let body = (try? JSONSerialization.jsonObject(with: bytes)) as? [String:Any],
+          let allocation = body["sessionRequestData"] as? [String:Any] else {
+        fatalError("Missing or invalid serialized sessionRequestData before URLSession dispatch")
+    }
+    precondition(allocation["userAge"] as? Int == 17 && allocation["accountLinked"] as? Bool == false)
+    precondition(allocation["remoteControllersBitmap"] as? Int == 1)
+    precondition(allocation["appId"] as? Int == 1234 && !(allocation["appId"] is String))
+    precondition(allocation["partnerCustomData"] is NSNull && allocation["preferredController"] as? Int == 2)
+    precondition((allocation["requestedStreamingFeatures"] as? [String:Any])?["hidDevices"] is NSNull)
+}, handler: { request in
     calls += 1
     precondition(request.httpMethod == "POST" && request.url!.path == "/v2/session")
     precondition(request.value(forHTTPHeaderField:"nv-client-streamer") == "WEBRTC")
@@ -145,20 +160,13 @@ testStart(sessionVariant, handler: { request in
     precondition(request.value(forHTTPHeaderField:"nv-device-os") == "WINDOWS")
     precondition(request.value(forHTTPHeaderField:"Origin") == "https://play.geforcenow.com")
     precondition(request.value(forHTTPHeaderField:"nv-browser-type") == "CHROME")
-    let body = (try! JSONSerialization.jsonObject(with:request.httpBody!)) as! [String:Any]
-    let allocation = body["sessionRequestData"] as! [String:Any]
-    precondition(allocation["userAge"] as? Int == 17 && allocation["accountLinked"] as? Bool == false)
-    precondition(allocation["remoteControllersBitmap"] as? Int == 1)
-    precondition(allocation["appId"] as? Int == 1234 && !(allocation["appId"] is String))
-    precondition(allocation["partnerCustomData"] is NSNull && allocation["preferredController"] as? Int == 2)
-    precondition((allocation["requestedStreamingFeatures"] as? [String:Any])?["hidDevices"] is NSNull)
     return (500,["requestStatus":["statusCode":42,"statusDescription":"Invalid resolution private-token"],"secret":"not for logs"])
 }, check: { result in
     guard case .failure(let error) = result else { fatalError("500 accepted") }
     let message = error.localizedDescription
     precondition(message.contains("HTTP 500") && message.contains("Provider status: 42") && message.contains("App ID: 1234") && message.contains("1280x720"))
     precondition(message.contains("browser / WebRTC (0.4.5)") && message.contains("age provider supplied") && !message.contains("17") && message.contains("store link not linked"))
-    precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1)
+    precondition(!message.contains("private-token") && !message.contains("not for logs") && calls == 1 && inspectedSessionBodies == 1)
 })
 testStart(sessionVariant, handler: { _ in (200,["requestStatus":["statusCode":1],"session":routeFixture]) }, check: { result in precondition((try! result.get()).ready) })
 testStart(LaunchVariant(id:"9999",store:"STEAM"), handler: { _ in fatalError("unknown launch variant sent") }, check: { result in

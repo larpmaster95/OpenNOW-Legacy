@@ -228,6 +228,10 @@ final class CloudAPI {
     private let token: String
     private let accessToken: String
     private let http: URLSession
+    #if LEGACY_TESTING
+    // Test-only observer: inspect serialized bytes before Foundation can move them into a stream.
+    var inspectRequestForTests: ((URLRequest) -> Void)?
+    #endif
     private(set) var catalogSource = "NVIDIA catalog"
     private let client = UUID().uuidString
     private let device: String
@@ -263,6 +267,9 @@ final class CloudAPI {
         let stage = "\(method) \(url.host ?? "NVIDIA")\(url.path)"
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         if let body = body { do { req.httpBody = try JSONSerialization.data(withJSONObject: body) } catch { done(.failure(error)); return } }
+        #if LEGACY_TESTING
+        inspectRequestForTests?(req)
+        #endif
         http.dataTask(with: req) { data, response, error in
             let result = Result<[String: Any], Error> {
                 if let error = error { throw error }; guard let response = response as? HTTPURLResponse else { throw CloudFailure(message: "No server response.") }
