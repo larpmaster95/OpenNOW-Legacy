@@ -62,7 +62,7 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     }
     private func startVideo(_ handoff:NVSTVideoHandoff)throws{
         guard handoff.codec == .h264 else{throw LegacyNvstRuntimeError.unsupportedCodec}
-        negotiatedRoute = "dedicated video; offered unified=\(handoff.unifiedSocketOffered) offered bundle video=\(handoff.nativeBundleVideoOffered) official=\(handoff.officialCloudPath) SETUP empty transport=\(handoff.emptySetupTransport) local video port=\(handoff.clientUDPPort) peer primary port=\(handoff.videoPeerPort) offered port count=\(handoff.effectiveVideoPeerPunchPorts.count) ping version=\(handoff.pingVersion.map(String.init) ?? "unknown") ping payload bytes=\(handoff.pingPayload.utf8.count)"
+        negotiatedRoute = "dedicated video; offered unified=\(handoff.unifiedSocketOffered) offered bundle video=\(handoff.nativeBundleVideoOffered) official=\(handoff.officialCloudPath) SETUP empty transport=\(handoff.emptySetupTransport) local video port=\(handoff.clientUDPPort) peer primary port=\(handoff.videoPeerPort) offered port count=\(handoff.effectiveVideoPeerPunchPorts.count) ping version=\(handoff.pingVersion.map(String.init) ?? "unknown") ping payload bytes=\(handoff.pingPayload.utf8.count) video/bundle identities distinct=\(handoff.iceCredentials.map { $0.remoteUsernameFragment != handoff.pingPayload } ?? false)"
         generation &+= 1;let g=generation
         feedback.stop();receiver?.stop();pipeline?.stop();decoder?.invalidate();bundle?.close();bundle=nil;activated=false
         let decoder=NvstVideoToolboxDecoder();self.decoder=decoder
@@ -165,7 +165,7 @@ final class LegacyNvstRuntime: @unchecked Sendable {
         }
         if let r=receiver {
             let wire=r.inbound,video=r.stats
-            h.udp=wire.total;h.stunOK=wire.stunSuccessResponses;h.rtp=wire.rtp;h.punches=wire.punchesSent;h.sendErrors=wire.sendFailures;h.sendErrno=wire.firstSendError
+            h.udp=wire.total;h.stunOK=wire.stunSuccessResponses;h.authenticatedPunchReplies=wire.authenticatedPunchReplies;h.rtp=wire.rtp;h.punches=wire.punchesSent;h.sendErrors=wire.sendFailures;h.sendErrno=wire.firstSendError
             h.authenticated=video.authenticatedPackets;h.unprotectErrors=video.unprotectFailures;h.parseErrors=video.parseFailures;h.replayErrors=video.replayFailures;h.frames=video.framesEmitted;h.keyframes=video.keyframesEmitted
         }
         h.missingSets=pipeline?.snapshot.missingParameterSetFrames ?? 0

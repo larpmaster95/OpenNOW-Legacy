@@ -18,6 +18,7 @@ public struct NvstInboundCounters: Equatable, Sendable {
     public var largestDatagram = 0
     public var datagramsOver1400 = 0
     public var punchesSent = 0
+    public var authenticatedPunchReplies = 0
     public var responsesSent = 0
     /// Datagrams per remote `ip:port`, capped at a handful of entries. Which seat port the video
     /// actually arrives from is the one fact the punch destination has to match.

@@ -257,11 +257,8 @@ public enum NvstRtspSdp {
         public var prefilterSharpness: Int?
         public var prefilterDenoise: Int?
         public var prefilterModel: Int?
-        /// Sample depth (8 or 10) and chroma layout announced as `video[0].bitDepth` /
-        /// `video[0].chromaFormat`. `chromaFormat` follows `chroma_format_idc` (1 = 4:2:0,
-        /// 2 = 4:2:2, 3 = 4:4:4): the vendor capture of a `10bit_420` session carries
-        /// `bitDepth:10 chromaFormat:1`, which is the only value observed on the wire; 4:4:4
-        /// as 3 is inferred from that convention, not captured. nil leaves the captured values.
+        /// Sample depth and native NVST chroma wire flag: 0 = 4:2:0, 1 = 4:4:4.
+        /// nil leaves the captured defaults. Legacy supports only H.264 8-bit 4:2:0.
         public var bitDepth: Int?
         public var chromaFormat: Int?
         public var hdrEnabled: Bool?

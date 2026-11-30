@@ -23,7 +23,7 @@ final class SettingsController: UITableViewController {
         } else if indexPath.row == 1 {
             cell.textLabel?.text = "Live WebRTC lab"; cell.detailTextLabel?.text = "PC-to-iPad H.264 / Opus / input test"; cell.accessoryType = .disclosureIndicator
         } else {
-            cell.textLabel?.text = "OpenNOW Legacy 0.7.3"; cell.detailTextLabel?.text = "iOS 12 target • Unofficial • NVST + WebRTC experimental"; cell.selectionStyle = .none
+            cell.textLabel?.text = "OpenNOW Legacy 0.7.4"; cell.detailTextLabel?.text = "iOS 12 target • Unofficial • NVST + WebRTC experimental"; cell.selectionStyle = .none
         }
         return cell
     }

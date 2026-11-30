@@ -175,7 +175,6 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
             counters.receiverReportTimerArmed = true
             counterLock.unlock()
         }
-        startRttProbes()
     }
 
     /// Starts the NATT punch. Deliberately separate from `start()`: the official client binds this
@@ -191,8 +190,8 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
         queue.sync {
             guard !isStopRequested, pingTimer == nil else { return }
             punchStartedAt = Date()
-            guard let credentials = handoff.iceCredentials else { return }
-            sendHolePunch(credentials: credentials)
+            guard handoff.iceCredentials != nil else { return }
+            sendHolePunch()
             startHolePunch(interval: Self.pingIntervalBeforeConnection)
         }
     }
@@ -209,8 +208,6 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
         pingTimer = nil
         reportTimer?.cancel()
         reportTimer = nil
-        rttTimer?.cancel()
-        rttTimer = nil
         readSource?.cancel()
         readSource = nil
     }
@@ -417,10 +414,7 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
 
     /// The media path's measured round trip in milliseconds, or -1 before the first sample.
     ///
-    /// The seat never answers libwebrtc's ICE connectivity checks on the bundle, so the HUD's
-    /// latency was permanently `--`. It does answer ICE-format Binding Requests on the video peer
-    /// port (that is how `NvstBundleIceProbe` establishes the bundle), so this socket asks once a
-    /// second and times the answer — a round trip measured on the same path the video rides.
+    /// RTT from authenticated responses to video NATT probes, never bundle-identity probes.
     public var roundTripMilliseconds: Double {
         counterLock.lock()
         defer { counterLock.unlock() }
@@ -429,8 +423,6 @@ public final class NvstMjolnirReceiver: @unchecked Sendable {
 
     var lastRoundTripMilliseconds: Double = -1
     private var pendingRttProbes: [Data: UInt64] = [:]
-    private var rttTimer: DispatchSourceTimer?
-    static let rttProbeInterval: TimeInterval = 1.0
 
 
     private func startReceiverReports() {
@@ -559,18 +551,18 @@ extension NvstMjolnirReceiver {
     }
 
     private func startHolePunch(interval: TimeInterval) {
-        guard let credentials = handoff.iceCredentials, !isStopRequested else { return }
+        guard handoff.iceCredentials != nil, !isStopRequested else { return }
         pingTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
-            self?.sendHolePunch(credentials: credentials)
+            self?.sendHolePunch()
         }
         timer.resume()
         pingTimer = timer
     }
 
-    private func sendHolePunch(credentials: NVSTHandoffIceCredentials) {
+    private func sendHolePunch() {
         guard !isStopRequested else { return }
         punchCount += 1
         // The burst gives way to the keepalive, and the keepalive stops once the relay is up: the
@@ -588,49 +580,22 @@ extension NvstMjolnirReceiver {
         // Requests whose USERNAME is `<raw ping payload>:<local ufrag>` — the bundle socket is the
         // one that uses `ping+1`. No plaintext PING and no ping-hash datagram appears on either
         // socket, so STUN is the only keepalive form needed here.
-        guard let request = NvstStunHolePunch.buildNattHolePunchRequest(
-            localUfrag: credentials.localUsernameFragment,
-            pingPayload: handoff.pingPayload,
-            remotePassword: Data(credentials.remotePassword.utf8),
-            transactionID: NvstBundleIceProbe.transactionID()
-        ) else { return }
-        // Desktop nvst.rs: video_natt_targets_first_port_while_media_accepts_the_range.
-        // A range describes accepted inbound media, not multiple NATT targets.
-        guard send(request, toPort: NvstVideoStartupPolicy.punchDestination(handoff)) else { return }
-        counterLock.lock()
-        counters.punchesSent += 1
-        counterLock.unlock()
-    }
-
-    private func startRttProbes() {
-        guard let credentials = handoff.iceCredentials else { return }
-        let timer = DispatchSource.makeTimerSource(queue: feedbackQueue)
-        timer.schedule(deadline: .now() + Self.rttProbeInterval,
-                       repeating: Self.rttProbeInterval,
-                       leeway: .milliseconds(50))
-        timer.setEventHandler { [weak self] in
-            self?.sendRttProbe(credentials: credentials)
-        }
-        timer.resume()
-        rttTimer = timer
-    }
-
-    private func sendRttProbe(credentials: NVSTHandoffIceCredentials) {
         let transactionID = NvstBundleIceProbe.transactionID()
-        guard let request = NvstStunHolePunch.buildBindingRequest(
-            transactionID: transactionID,
-            username: "\(credentials.remoteUsernameFragment):\(credentials.localUsernameFragment)",
-            integrityKey: Data(credentials.remotePassword.utf8)
-        ) else { return }
+        guard let request = NvstVideoStartupPolicy.videoPunch(handoff, transactionID: transactionID) else { return }
+        // Track the actual video punch, not a second request with the bundle's ICE username.
+        // A relay may replace the mapping of this source port when it sees a different USERNAME.
+        let sentAt = DispatchTime.now().uptimeNanoseconds
         counterLock.lock()
-        pendingRttProbes[transactionID] = DispatchTime.now().uptimeNanoseconds
-        // An unanswered probe must not accumulate: keep only the last few in flight.
-        if pendingRttProbes.count > 4 {
-            let oldest = pendingRttProbes.min { $0.value < $1.value }?.key
-            if let oldest { pendingRttProbes.removeValue(forKey: oldest) }
+        pendingRttProbes[transactionID] = sentAt
+        if pendingRttProbes.count > 32, let oldest = pendingRttProbes.min(by: { $0.value < $1.value })?.key {
+            pendingRttProbes.removeValue(forKey: oldest)
         }
         counterLock.unlock()
-        _ = send(request)
+        let success = send(request, toPort: NvstVideoStartupPolicy.punchDestination(handoff))
+        counterLock.lock()
+        if success { counters.punchesSent += 1 }
+        else { pendingRttProbes.removeValue(forKey: transactionID) }
+        counterLock.unlock()
     }
 
     /// Matches a STUN Binding Success against an outstanding probe and records the round trip.
@@ -638,12 +603,10 @@ extension NvstMjolnirReceiver {
         guard datagram.count >= 20 else { return }
         guard let credentials = handoff.iceCredentials else { return }
         let transactionID = Data(datagram[8..<20])
-        // Authenticate before trusting the timing: cookie, length, transaction ID and — whenever
-        // the seat sends them — MESSAGE-INTEGRITY and FINGERPRINT. Without this a misrouted
-        // Binding Success with an observed id would write a fake RTT into the HUD.
-        guard NvstStunHolePunch.validateBindingResponse(
+        // Require an authenticated reply to one of our own video NATT transactions.
+        guard NvstStunHolePunch.authenticatePunchResponse(
             datagram,
-            integrityKey: Data(credentials.localPassword.utf8),
+            integrityKey: Data(credentials.remotePassword.utf8),
             transactionID: transactionID
         ) else { return }
         counterLock.lock()
@@ -652,5 +615,6 @@ extension NvstMjolnirReceiver {
         let elapsed = DispatchTime.now().uptimeNanoseconds
         guard elapsed > sentAt else { return }
         lastRoundTripMilliseconds = Double(elapsed - sentAt) / 1_000_000
+        counters.authenticatedPunchReplies += 1
     }
 }

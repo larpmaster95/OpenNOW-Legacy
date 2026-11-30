@@ -7,6 +7,7 @@ struct NvstMediaHealth {
     var bundleVideoCandidates: UInt64 = 0
     var bundleStun: UInt64 = 0, bundleDTLSPackets: UInt64 = 0, bundlePunches: UInt64 = 0, bundleSendFailures: UInt64 = 0
     var udp = 0, stunOK = 0, rtp = 0, punches = 0, sendErrors = 0, sendErrno: Int32 = 0
+    var authenticatedPunchReplies = 0
     var authenticated: UInt64 = 0, unprotectErrors: UInt64 = 0, parseErrors: UInt64 = 0, replayErrors: UInt64 = 0
     var frames: UInt64 = 0, keyframes: UInt64 = 0, missingSets = 0
     var submitted: UInt64 = 0, decoded: UInt64 = 0, rendered: UInt64 = 0, rejected: UInt64 = 0
@@ -40,7 +41,7 @@ struct NvstMediaHealth {
         Video route: \(route)
         Bundle: DTLS=\(dtls) control=\(control) feedback=\(feedback) input=\(input) SCTP packets=\(sctpPackets)
         Bundle UDP: STUN=\(bundleStun) DTLS packets=\(bundleDTLSPackets) punches=\(bundlePunches) send failures=\(bundleSendFailures) video candidates=\(bundleVideoCandidates)
-        Video UDP: total=\(udp) STUN OK=\(stunOK) RTP=\(rtp) punches=\(punches) send failures=\(sendErrors) errno=\(sendErrno)
+        Video UDP: total=\(udp) STUN OK=\(stunOK) authenticated video punches=\(authenticatedPunchReplies) RTP=\(rtp) punches=\(punches) send failures=\(sendErrors) errno=\(sendErrno)
         Video SRTP: accepted=\(authenticated) unprotect failures=\(unprotectErrors) parse failures=\(parseErrors) replay=\(replayErrors)
         Frame assembly: frames=\(frames) keyframes=\(keyframes) missing parameter sets=\(missingSets)
         VideoToolbox: submitted=\(submitted) decoded=\(decoded) delivered=\(rendered) failures=\(rejected) last status=\(decoderStatus) stage=\(decoderFailure)

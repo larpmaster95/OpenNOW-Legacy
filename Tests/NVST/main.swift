@@ -176,3 +176,34 @@ func testVideoStartupParity() throws {
     print("PASS: authenticated pre-PLAY gate, primary NATT route, unconnected punches and bundle diagnostics")
 }
 try testVideoStartupParity()
+
+func testDedicatedVideoRoute() throws {
+    let local = NvstRtspIceCredentials(usernameFragment:"abcd",password:"different-local-password")
+    let credentials = NVSTHandoffIceCredentials(localUsernameFragment:local.usernameFragment,localPassword:local.password,remoteUsernameFragment:"prefix47999",remotePassword:"test-video-password",remoteDTLSFingerprint:nil)
+    let handoff = NVSTVideoHandoff(clientUDPPort:49006,videoPeerIP:"192.0.2.20",videoPeerPort:5004,srtpProfile:.aeadAes256Gcm8,srtpAESKey:Data(repeating:0,count:32),srtpSalt:Data(repeating:0,count:12),codec:.h264,rtpPayloadType:96,rtpSSRC:0,reorderWindowPackets:32,maxAccessUnitBytes:1024,timeoutMilliseconds:5000,pingVersion:6,pingPayload:"prefix47998",mjolnirUDPPort:49006,iceCredentials:credentials)
+    let transaction = Data((0..<12).map(UInt8.init))
+    let packet = NvstVideoStartupPolicy.videoPunch(handoff, transactionID:transaction)!
+    let expected = "000100342112a442000102030405060708090a0b0006001070726566697834373939383a6162636400080014e3dc7721e485945622d05f49464a3895eeb496e780280004e4c920ff"
+    check(packet.map{String(format:"%02x",$0)}.joined()==expected,"video NATT wire bytes independent HMAC/CRC fixture")
+    let bundle = NvstBundleNattPunch.request(remoteUfrag:credentials.remoteUsernameFragment,localUfrag:credentials.localUsernameFragment,remotePassword:Data(credentials.remotePassword.utf8),transactionID:transaction)!
+    check(bundle != packet,"bundle and dedicated video must not share a NATT username")
+    let key=Data(credentials.remotePassword.utf8)
+    let response=NvstStunHolePunch.buildBindingSuccess(transactionID:transaction,mappedHost:"192.0.2.20",mappedPort:49006,integrityKey:key)!
+    check(NvstStunHolePunch.authenticatePunchResponse(response,integrityKey:key,transactionID:transaction),"authenticated STUN success")
+    check(!NvstStunHolePunch.authenticatePunchResponse(response,integrityKey:Data(local.password.utf8),transactionID:transaction),"reject wrong password")
+    check(!NvstStunHolePunch.authenticatePunchResponse(response,integrityKey:key,transactionID:Data(repeating:0,count:12)),"reject wrong transaction")
+    var tampered=response;tampered[25]^=1
+    check(!NvstStunHolePunch.authenticatePunchResponse(tampered,integrityKey:key,transactionID:transaction),"reject modified STUN response")
+    let explicit=NvstRtspEndpoints.bundleNattUsername("a=x-nv-general.iceUsernameFragment:prefix\r\na=x-nv-general.serverBundlePort:47999\r\n")
+    check(explicit=="prefix47999","explicit server bundle identity")
+    check(NvstRtspEndpoints.resolveIceRemoteUfrag(pingPayload:"prefix47998",describeUfrag:"prefix",pingVersion:6,bundleUsername:explicit)=="prefix47999","explicit bundle username takes precedence")
+    check(NvstRtspEndpoints.bundleNattUsername("a=x-nv-general.iceUsernameFragment:prefix\r\na=x-nv-general.serverBundlePort:0\r\n")==nil,"reject invalid bundle port")
+    check(NvstRtspSdp.colorFormat(forColorQuality:"8bit_420").chromaFormat==0,"native SDR chroma flag")
+    check(NvstRtspSdp.colorFormat(forColorQuality:"10bit_444").chromaFormat==1,"native 444 flag")
+    let seat=Seat(),input=NvstRtspNegotiationInput(sessionID:"fixture",rtspsEndpoints:["rtsps://seat.example.com:322"],resolution:"1280x720",fps:30,codec:"H264",colorQuality:"8bit_420",hdrEnabled:false)
+    let result=try NvstRtspNegotiator(reserver:Reserve(),connectionFactory:{_,_,_ in seat}).negotiate(input)
+    for line in ["a=x-nv-general.clientPorts.useReserved:1","a=x-nv-general.clientPorts.fallbackDynamic:1","a=x-nv-video[0].chromaFormat:0","a=x-nv-video[0].bitDepth:8","a=x-nv-general.enableUnifiedSocket:0"] {check(seat.announce.components(separatedBy:"\r\n").contains(line),"ANNOUNCE missing \(line)")}
+    result.release("test")
+    print("PASS: dedicated video NATT wire bytes, authenticated STUN replies, distinct bundle route, desktop native ANNOUNCE flags")
+}
+try testDedicatedVideoRoute()

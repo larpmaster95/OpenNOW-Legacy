@@ -179,9 +179,19 @@ public enum NvstRtspEndpoints {
     /// Official `NattHolePunch` STUN remote ufrag: the SETUP ping payload + 1 on the ICE
     /// bundle; otherwise the ping string itself. Never falls back to the DESCRIBE V2 ufrag
     /// while a SETUP ping payload is present — that keepalive identity is what the seat answers.
+    public static func bundleNattUsername(_ sdp: String) -> String? {
+        guard let ufrag = NvstRtspSdp.attribute(sdp, "general.iceUsernameFragment") ?? NvstRtspSdp.attribute(sdp, "general.iceUserNameFragmentV2"),
+              let rawPort = NvstRtspSdp.attribute(sdp, "general.serverBundlePort"),
+              let port = UInt16(rawPort), port != 0, !ufrag.isEmpty,
+              ufrag.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 && $0 != 58 }) else { return nil }
+        let name = ufrag + String(port)
+        return name.utf8.count <= 256 ? name : nil
+    }
+
     public static func resolveIceRemoteUfrag(pingPayload: String?,
                                              describeUfrag: String?,
-                                             pingVersion: Int?) -> String? {
+                                             pingVersion: Int?, bundleUsername: String? = nil) -> String? {
+        if pingVersion == 6, let bundleUsername = bundleUsername { return bundleUsername }
         if let pingPayload, !pingPayload.isEmpty {
             if let incremented = incrementPingUfrag(pingPayload) { return incremented }
             if pingPayload.uppercased() == "PING" || pingVersion == 6 { return pingPayload }

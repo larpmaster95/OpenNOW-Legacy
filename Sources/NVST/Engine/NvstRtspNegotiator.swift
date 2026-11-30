@@ -487,7 +487,8 @@ extension NvstRtspNegotiator {
         let remoteUfrag = NvstRtspEndpoints.resolveIceRemoteUfrag(
             pingPayload: pingPayload,
             describeUfrag: described.ice?.usernameFragment,
-            pingVersion: pingVersion
+            pingVersion: pingVersion,
+            bundleUsername: NvstRtspEndpoints.bundleNattUsername(described.body)
         )
         let localIce = reservation.iceCredentials ?? (described.ice != nil ? NvstRtspSdp.generateIceCredentials() : nil)
         let iceCredentials: NVSTHandoffIceCredentials? = {

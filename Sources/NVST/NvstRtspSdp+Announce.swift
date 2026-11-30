@@ -67,11 +67,11 @@ extension NvstRtspSdp {
     }
 
     /// `(bitDepth, chromaFormat)` for a session colour tier string. `chromaFormat` uses the
-    /// `chroma_format_idc` convention (1 = 4:2:0, 2 = 4:2:2, 3 = 4:4:4); see `AnnounceOptions`.
+    /// NVST wire enum (0 = 4:2:0, 1 = 4:4:4), not H.264 chroma_format_idc.
     public static func colorFormat(forColorQuality colorQuality: String) -> (bitDepth: Int, chromaFormat: Int) {
         let normalized = colorQuality.lowercased()
         let bitDepth = normalized.hasPrefix("10bit") ? 10 : 8
-        let chromaFormat = normalized.hasSuffix("444") ? 3 : (normalized.hasSuffix("422") ? 2 : 1)
+        let chromaFormat = normalized.hasSuffix("444") ? 1 : 0
         return (bitDepth, chromaFormat)
     }
 
@@ -265,7 +265,7 @@ extension NvstRtspSdp {
             if hdr { attributes.set("x-nv-video[0].bitDepth", "10") }
             if options.codec == .h264 {
                 attributes.set("x-nv-video[0].bitDepth", "8")
-                attributes.set("x-nv-video[0].chromaFormat", "1")
+                attributes.set("x-nv-video[0].chromaFormat", "0")
             }
         }
         // The seat's DESCRIBE is a 720p60 BASELINE (captured live: it offers clientViewport 1280x720
@@ -420,6 +420,11 @@ extension NvstRtspSdp {
             }
         } else if !options.officialCloudPath, let videoPort = options.clientVideoPort ?? options.clientBundlePort {
             lines.append("a=x-nv-general.clientPorts.video:\(videoPort)")
+        }
+        if options.officialCloudPath, !Self.suppressesClientPortBlock {
+            // Current desktop native RTSP explicitly requests reserved ports and dynamic fallback.
+            lines.append("a=x-nv-general.clientPorts.useReserved:1")
+            lines.append("a=x-nv-general.clientPorts.fallbackDynamic:1")
         }
         if let bundlePort = options.clientBundlePort, !Self.suppressesClientPortBlock {
             lines.append("a=x-nv-general.clientBundlePort:\(bundlePort)")

@@ -238,10 +238,16 @@ public enum NvstStunHolePunch {
     private static func integrityMatches(_ packet: Data, key: Data) -> Bool? {
         guard let (offset, value) = attribute(packet, type: NvstStunAttribute.messageIntegrity) else { return nil }
         guard value.count == 20 else { return false }
-        var adjusted = packet[..<(offset + 24)]
+        var adjusted = Data(packet.prefix(offset))
         adjusted.replaceSubrange(2..<4, with: lengthField(UInt16(offset + 24 - 20)))
         let hmac = LegacyNvstCrypto.hmacSHA1(Data(adjusted),key:key)
         return hmac.elementsEqual(value)
+    }
+
+    /// Video NATT success requires both authentication attributes and a matching transaction.
+    public static func authenticatePunchResponse(_ packet: Data, integrityKey: Data, transactionID: Data) -> Bool {
+        guard (try? isBindingSuccess(packet, transactionID: transactionID)) == true else { return false }
+        return integrityMatches(packet, key: integrityKey) == true
     }
 
     /// Validates a Binding Success as far as its own attributes allow: magic cookie, declared
@@ -302,5 +308,15 @@ public enum NvstStunHolePunch {
             groups.append(String(format: "%02x%02x", octets[index], octets[index + 1]))
         }
         return groups.joined(separator: ":")
+    }
+}
+
+// Dedicated video probes use SETUP identity, never bundle ICE identity.
+extension NvstVideoStartupPolicy {
+    static func videoPunch(_ handoff: NVSTVideoHandoff, transactionID: Data) -> Data? {
+        guard let ice = handoff.iceCredentials else { return nil }
+        return NvstStunHolePunch.buildNattHolePunchRequest(localUfrag: ice.localUsernameFragment,
+            pingPayload: handoff.pingPayload, remotePassword: Data(ice.remotePassword.utf8),
+            transactionID: transactionID)
     }
 }
