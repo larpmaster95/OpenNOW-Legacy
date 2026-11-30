@@ -145,6 +145,24 @@ final class LegacyNvstRuntime: @unchecked Sendable {
         if let bytes=try? packet.command.encoded{_=bundle.sendInput(bytes)}
     }
     func updatePad(_ state:LegacyPadState,connected:Bool){lock.lock();latestPad=state;padConnected=connected;lock.unlock()}
+    // Reliable keyboard/mouse commands use the original native RI envelope on stream 0.
+    func sendRemoteEvents(_ events:[LegacyRemoteKeyboard.Event]) {
+        worker.async { [weak self] in
+            guard let self=self,!self.stopped,self.activated,let bundle=self.bundle else{return}
+            for event in events {
+                for packet in LegacyRemoteKeyboard.native(event) {
+                    _=bundle.sendControl(LegacyRemoteKeyboard.command(packet,timestamp:self.clock.elapsedMicroseconds()))
+                }
+            }
+        }
+    }
+    func clickRemote(x:UInt16,y:UInt16,width:UInt16,height:UInt16) {
+        worker.async { [weak self] in
+            guard let self=self,!self.stopped,self.activated,let bundle=self.bundle else{return}
+            let packets=[NvstRemoteInput.absoluteMouseMove(x:x,y:y,viewportWidth:width,viewportHeight:height),NvstRemoteInput.mouseButton(.left,isPressed:true),NvstRemoteInput.mouseButton(.left,isPressed:false)]
+            for packet in packets { _=bundle.sendControl(LegacyRemoteKeyboard.command(packet,timestamp:self.clock.elapsedMicroseconds())) }
+        }
+    }
     func setMuted(_ value:Bool){lock.lock();mute=value;lock.unlock()}
     private func requestKeyframe(){
         guard Date().timeIntervalSince(lastKeyframe)>=0.25 else{return};lastKeyframe=Date()

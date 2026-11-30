@@ -7,6 +7,8 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     private let api: CloudAPI, game: CloudTitle, variant: LaunchVariant
     private let profile = StreamVideoProfile(StreamPreset.choices[StreamPreset.selected])
     private let video = RTCMTLVideoView(frame: .zero), status = UILabel()
+    private let streamKeyboard = StreamKeyboardView(frame:.zero)
+    private var keyboardButton: UIBarButtonItem?
     private let pad = TouchGamepad(frame: .zero), probe = VideoFrameProbe(), encoder = LegacyPadEncoder()
     private var audioDevice: LegacyAudioDevice?, audioTrack: RTCAudioTrack?, audioStatus = "Waiting for audio", muted = false
     private var padState = LegacyPadState(), partialPad = false, padTimer: Timer?, monitor: Timer?, lastFrameCount = 0, lastFrameTime = Date(), mediaStarted: Date?, lastPadRefresh = Date.distantPast
@@ -37,7 +39,16 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end))
         navigationItem.leftItemsSupplementBackButton = true
         navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Controls", style: .plain, target: self, action: #selector(toggleControls)), UIBarButtonItem(title: "Audio", style: .plain, target: self, action: #selector(toggleAudio)), UIBarButtonItem(title: "Stats", style: .plain, target: self, action: #selector(toggleStats))]
+        let keyboardItem=UIBarButtonItem(title:"Keyboard",style:.plain,target:self,action:#selector(toggleKeyboard));keyboardItem.isEnabled=false;keyboardButton=keyboardItem
+        navigationItem.rightBarButtonItems?.append(keyboardItem)
+        streamKeyboard.frame=CGRect(x:0,y:0,width:1,height:1);streamKeyboard.isUserInteractionEnabled=true;view.addSubview(streamKeyboard)
+        streamKeyboard.onText={[weak self] text in self?.sendKeyboard(LegacyRemoteKeyboard.events(text))}
+        streamKeyboard.onKey={[weak self] key in self?.sendKeyboard(LegacyRemoteKeyboard.tap(key))}
+        streamKeyboard.onHide={[weak self] in self?.keyboardButton?.title="Keyboard"}
+        video.isUserInteractionEnabled=true
+        video.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(tapVideo(_:))))
         NotificationCenter.default.addObserver(self, selector: #selector(releaseControls), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self,selector:#selector(hideKeyboard),name:UIApplication.willResignActiveNotification,object:nil)
         padTimer = Timer.scheduledTimer(withTimeInterval: 1.0/60.0, repeats: true) { [weak self] _ in self?.tickPad() }
         if let t=padTimer { RunLoop.main.add(t,forMode:.common) }
         monitor = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkMedia() }
@@ -186,6 +197,33 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
     }
     func dataChannelDidChangeState(_ dataChannel:RTCDataChannel) { DispatchQueue.main.async { [weak self] in guard let self=self,!self.closed else{return}; if dataChannel.label == "input_channel_v1",dataChannel.readyState != .open { self.inputPrimed=false; self.pad.reset() }; self.primeInput() } }
     func dataChannel(_ dataChannel:RTCDataChannel,didReceiveMessageWith buffer:RTCDataBuffer) { DispatchQueue.main.async { [weak self] in guard let self=self,!self.closed,buffer.isBinary,dataChannel.label == "input_channel_v1" else{return}; if self.encoder.handshake(buffer.data) { self.inputPrimed=false; self.primeInput() } } }
+    private func sendKeyboard(_ events:[LegacyRemoteKeyboard.Event]) {
+        guard !closed, !events.isEmpty else{return}
+        if let runtime=nvstRuntime { if nativeInputReady {runtime.sendRemoteEvents(events)};return }
+        guard inputPrimed else{return}
+        for event in events {
+            let stamp=UInt64(ProcessInfo.processInfo.systemUptime*1_000_000)
+            _=sendInput(LegacyRemoteKeyboard.web(event,version:encoder.version,timestamp:stamp),on:reliable)
+        }
+    }
+    @objc private func hideKeyboard(){ _=streamKeyboard.resignFirstResponder();keyboardButton?.title="Keyboard" }
+    @objc private func toggleKeyboard(){
+        guard !closed, nvstRuntime != nil ? nativeInputReady : inputPrimed else{return}
+        if streamKeyboard.isFirstResponder {hideKeyboard();return}
+        // Release held controller buttons before the keyboard takes focus.
+        releaseControls()
+        if streamKeyboard.becomeFirstResponder(){keyboardButton?.title="Hide keys"}
+    }
+    @objc private func tapVideo(_ recognizer:UITapGestureRecognizer){
+        guard !closed,!controlsVisible,nativeInputReady,let runtime=nvstRuntime else{return}
+        let (count,w,h)=probe.snapshot();guard count>0,w>0,h>0 else{return}
+        let rect=AVMakeRect(aspectRatio:CGSize(width:CGFloat(w),height:CGFloat(h)),insideRect:video.bounds)
+        let point=recognizer.location(in:video);guard rect.width>=1,rect.height>=1,rect.contains(point) else{return}
+        let width=UInt16(clamping:Int(rect.width.rounded())),height=UInt16(clamping:Int(rect.height.rounded()))
+        let x=UInt16(clamping:Int((point.x-rect.minX)/rect.width*CGFloat(max(0,Int(width)-1))))
+        let y=UInt16(clamping:Int((point.y-rect.minY)/rect.height*CGFloat(max(0,Int(height)-1))))
+        runtime.clickRemote(x:x,y:y,width:width,height:height)
+    }
     @objc private func releaseControls() { pad.reset(); padState=LegacyPadState(); sendPad(connected:controlsVisible) }
     @objc private func toggleControls() { controlsVisible.toggle(); releaseControls(); sendPad(connected:controlsVisible); pad.isHidden = !controlsVisible || probe.snapshot().0 == 0 }
     @objc private func toggleAudio() { muted.toggle(); nvstRuntime?.setMuted(muted); audioTrack?.isEnabled = !muted; navigationItem.rightBarButtonItems?[2].title = muted ? "Muted" : "Audio" }
@@ -195,6 +233,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         if count != lastFrameCount { lastFrameArrival=now }; if interval>=0.8 { lastFrameCount=count; lastFrameTime=now }
         guard mediaStarted != nil else{return}
         let inputReady = nvstRuntime != nil ? nativeInputReady : inputPrimed && (!partialPad || partial != nil)
+        keyboardButton?.isEnabled = nvstRuntime != nil ? nativeInputReady : inputPrimed
         if count>0 { pad.isHidden = !controlsVisible; status.isHidden = !showStats && inputReady && now.timeIntervalSince(lastFrameArrival)<5; status.text = "Decoded \(w)×\(h) • ~\(Int(fps.rounded())) FPS • input \(inputReady ? "ready" : "waiting")\n\(muted ? "Muted" : audioStatus)"; if now.timeIntervalSince(lastFrameArrival)>=5 { status.text = (status.text ?? "") + "\nNo new video frames for 5s" } }
         else if nvstRuntime != nil {status.isHidden=false;status.text="NVST control ready • waiting for video\n\(nativeHealth)\n\(audioStatus)"}
         else { status.isHidden=false; status.text = "\(connected ? "ICE connected" : "Negotiating ICE") • no decoded frames\nVideo track: \(track == nil ? "waiting" : "received") • Audio track: \(audioTrack == nil ? "waiting" : "received")\n\(audioStatus)"; if now.timeIntervalSince(mediaStarted ?? now)>60 { status.text = (status.text ?? "") + "\nNo video after 60s. End and try Balanced." } }
@@ -204,7 +243,7 @@ final class StreamController: UIViewController, WebSocketDelegate, RTCPeerConnec
         navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "End", style: .done, target: self, action: #selector(end)), UIBarButtonItem(title: "Copy error", style: .plain, target: self, action: #selector(copyError))]
     }
     @objc private func copyError() { UIPasteboard.general.string = status.text }
-    private func cleanup() { guard !closed else { return }; releaseControls(); sendPad(connected:false); closed = true; nvstRuntime?.cancel(); nvstRuntime = nil; pollWork?.cancel(); pollWork = nil; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
+    private func cleanup() { guard !closed else { return }; hideKeyboard(); releaseControls(); sendPad(connected:false); closed = true; nvstRuntime?.cancel(); nvstRuntime = nil; pollWork?.cancel(); pollWork = nil; pad.isHidden=true; padTimer?.invalidate(); monitor?.invalidate(); NotificationCenter.default.removeObserver(self); UIApplication.shared.isIdleTimerDisabled=false; heartbeat?.invalidate(); socket?.delegate = nil; socket?.disconnect(); track?.remove(video); track?.remove(probe); audioTrack?.isEnabled=false; channels.forEach{$0.delegate=nil; $0.close()}; peer?.close(); peer=nil; factory=nil; audioDevice=nil; channels.removeAll(); if let id = allocation?.id { api.stop(id) { [weak self] result in if case .failure = result { self?.status.text = (self?.status.text ?? "") + "\nCould not end remote session; check the official client." } } } }
     @objc private func end() { cleanup(); navigationController?.popViewController(animated: true) }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); if isMovingFromParent { cleanup() } }
 }

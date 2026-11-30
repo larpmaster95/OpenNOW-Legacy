@@ -207,3 +207,26 @@ func testDedicatedVideoRoute() throws {
     print("PASS: dedicated video NATT wire bytes, authenticated STUN replies, distinct bundle route, desktop native ANNOUNCE flags")
 }
 try testDedicatedVideoRoute()
+
+func testRemoteKeyboard() {
+    let lower=LegacyRemoteKeyboard.events("a")
+    check(lower.count==2,"lowercase press and release")
+    let upper=LegacyRemoteKeyboard.events("A")
+    check(upper.count==4,"shift press and release")
+    check(LegacyRemoteKeyboard.ascii("@".unicodeScalars.first!) == .init(vk:0x32,scan:3,modifiers:1),"US shifted punctuation")
+    let all=String((32...126).compactMap{Unicode.Scalar($0)}.map(Character.init))
+    check(all.unicodeScalars.allSatisfy{LegacyRemoteKeyboard.ascii($0) != nil},"all printable ASCII")
+    let raw=LegacyRemoteKeyboard.native(lower[0])[0]
+    check(Array(raw.prefix(12)) == [0,0,0,18,3,0,0,0,0,65,0,0],"native key packet")
+    let command=LegacyRemoteKeyboard.command(raw,timestamp:42)
+    check(command.code == .remoteInput,"reliable remote-input command")
+    check(Array(command.payload.prefix(8)) == [0,0,0,44,14,0,0,0],"timestamp envelope")
+    let web=LegacyRemoteKeyboard.web(lower[0],version:3,timestamp:42)
+    check(Array(web.prefix(14)) == [0x23,0,0,0,0,0,0,0,42,0x22,3,0,0,0],"WebRTC single key framing")
+    check(LegacyRemoteKeyboard.web(lower[0],version:2,timestamp:42).count==18,"legacy WebRTC key framing")
+    check(LegacyRemoteKeyboard.events("é")==[.unicode("é")],"unicode fallback")
+    check(LegacyRemoteKeyboard.native(.unicode("é"))[0].suffix(2)==Data([0xc3,0xa9]),"unicode payload")
+    check(LegacyRemoteKeyboard.events("").isEmpty,"empty input")
+    print("PASS: ASCII keys, shift transitions, native and WebRTC framing, Unicode input")
+}
+testRemoteKeyboard()
