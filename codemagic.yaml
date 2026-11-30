@@ -1,0 +1,65 @@
+workflows:
+  opennow-legacy-ios:
+    name: OpenNOW Legacy - iOS 12 unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: '16.4'
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+    # Manual builds only, to conserve the free build allowance.
+    scripts:
+      - name: Verify build environment
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -version
+          xcodebuild -version | grep -q '^Xcode 16\.4$'
+          xcrun --sdk iphoneos --show-sdk-path
+          swift --version
+          python3 --version
+          test -f project.yml
+          test -d Frameworks/WebRTC.xcframework
+          test -f scripts/build-ipa.sh
+
+      - name: Install build and test dependencies
+        script: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v cmake >/dev/null || brew install cmake
+          for formula in openssl@3 opus; do
+            if ! brew list --versions "$formula" >/dev/null 2>&1; then
+              brew install "$formula"
+            fi
+          done
+
+      - name: Run core regression tests
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          bash scripts/test.sh
+
+      - name: Run NVST regression tests
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          bash scripts/test-nvst.sh
+
+      - name: Run Opus decoding tests
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          bash scripts/test-opus.sh
+
+      - name: Build native libraries and unsigned ARM64 IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          mkdir -p dist
+          bash scripts/build-ipa.sh 2>&1 | tee dist/build.log
+          test -s dist/OpenNOWLegacy-unsigned.ipa
+          unzip -tq dist/OpenNOWLegacy-unsigned.ipa
+
+    artifacts:
+      - dist/OpenNOWLegacy-unsigned.ipa
+      - dist/build.log
