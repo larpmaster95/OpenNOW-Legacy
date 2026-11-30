@@ -51,6 +51,7 @@ public struct NvstRtspNegotiator: Sendable {
             } catch {
                 if isCancelled() || error is LegacyNvstCancelled { throw LegacyNvstCancelled() }
                 let underlying = (error as? NvstEndpointFailure)?.underlying ?? error
+                if let runtime = underlying as? LegacyNvstRuntimeError, case .transportReadinessTimeout = runtime { throw runtime }
                 if let refusal = underlying as? NvstRtspNegotiationError, case .requestFailed(_, let status, _) = refusal, status == 401 || status == 403 { throw refusal }
                 logger?("NVST control endpoint \(endpoint) failed: \(error.localizedDescription)")
                 // Report the candidate that got furthest, not the last one tried: a media port
@@ -478,7 +479,7 @@ extension NvstRtspNegotiator {
             throw NvstRtspNegotiationError.missingVideoPeer
         }
         let pingPayload = setup.response.header("x-nv-ping-payload")
-        let pingVersion = setup.response.header("x-nv-ping").flatMap(Int.init)
+        let pingVersion = NvstVideoStartupPolicy.pingVersion(setup: setup.response.header("x-nv-ping"), describe: described.pingVersion)
         if pingVersion == 6, described.ice == nil || pingPayload == nil {
             throw NvstRtspNegotiationError.missingIceCredentials
         }
@@ -514,14 +515,18 @@ extension NvstRtspNegotiator {
             maxAccessUnitBytes: 2 * 1024 * 1024,
             // The handshake needs far longer than the 5 s media idle default.
             timeoutMilliseconds: 60_000,
-            pingVersion: pingVersion.map { UInt8(clamping: $0) },
+            pingVersion: UInt8(clamping: pingVersion),
             pingPayload: pingPayload ?? "PING",
             mjolnirUDPPort: reservation.mjolnirPort,
             iceCredentials: iceCredentials
         )
         handoff.audioPeerPort = audioPeerPort
+        handoff.unifiedSocketOffered = NvstRtspSdp.attribute(described.body, "general.enableUnifiedSocket") == "1"
+        handoff.nativeBundleVideoOffered = NvstRtspSdp.attribute(described.body, "general.rtcVideoOnNativeBundle") == "1"
+        handoff.officialCloudPath = described.officialCloudPath
+        handoff.emptySetupTransport = setup.transport.isEmpty
         handoff.videoPeerPunchPorts = NvstRtspMessage.extractVideoPeerPorts(setup.response.header("transport"))
-        logger?("NVST SETUP ok uri=\(setup.uri) (official=\(described.officialCloudPath), bundlePort=\(reservation.bundlePort), mjolnirPort=\(reservation.mjolnirPort), peer=\(videoPeer.ip):\(videoPeer.port), punchPorts=\(handoff.effectiveVideoPeerPunchPorts.map(String.init).joined(separator: ",")), srtpProfile=\(srtpProfile.rawValue), pingVersion=\(pingVersion.map(String.init) ?? "legacy"), pingPayloadBytes=\(pingPayload?.utf8.count ?? 0), iceRemote=\(remoteUfrag ?? "absent"), transport=\(setup.transport.isEmpty ? "<empty>" : setup.transport), serverTransport=\(setup.response.header("transport") ?? "<none>"), gsVersion=\(setup.response.header("x-gs-version") ?? "<none>"), responseHeaders=\(setup.response.headers.keys.sorted().joined(separator: ",")))")
+        logger?("NVST SETUP ok uri=\(setup.uri) (official=\(described.officialCloudPath), bundlePort=\(reservation.bundlePort), mjolnirPort=\(reservation.mjolnirPort), peer=\(videoPeer.ip):\(videoPeer.port), punchPorts=\(handoff.effectiveVideoPeerPunchPorts.map(String.init).joined(separator: ",")), srtpProfile=\(srtpProfile.rawValue), pingVersion=\(String(pingVersion)), pingPayloadBytes=\(pingPayload?.utf8.count ?? 0), iceRemote=\(remoteUfrag ?? "absent"), transport=\(setup.transport.isEmpty ? "<empty>" : setup.transport), serverTransport=\(setup.response.header("transport") ?? "<none>"), gsVersion=\(setup.response.header("x-gs-version") ?? "<none>"), responseHeaders=\(setup.response.headers.keys.sorted().joined(separator: ",")))")
         return ResolvedHandoff(handoff: handoff, localIce: localIce, remoteUfrag: remoteUfrag)
     }
 

@@ -1,3 +1,7 @@
+# V0.7.3 NVST video route correction
+
+**Read [README-0.7.3.md](README-0.7.3.md) first.**
+
 # V0.7.2 native NVST startup and diagnostics
 
 **Read [README-0.7.2.md](README-0.7.2.md) first.**

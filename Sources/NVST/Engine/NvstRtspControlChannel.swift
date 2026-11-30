@@ -52,9 +52,10 @@ public extension NvstRtspControlChannel {
 
 struct LegacyNvstCancelled: Error {}
 enum LegacyNvstRuntimeError: LocalizedError {
-    case bundlePreparation, unsupportedCodec, missingPeerFingerprint, closed, timeout, badResponse, oversized
+    case transportReadinessTimeout, bundlePreparation, unsupportedCodec, missingPeerFingerprint, closed, timeout, badResponse, oversized
     var errorDescription: String? {
         switch self {
+        case .transportReadinessTimeout: return "NVST transport did not authenticate within 20 seconds after ANNOUNCE; PLAY not sent."
         case .bundlePreparation: return "NVST could not prepare the audio/control bundle."
         case .unsupportedCodec: return "Native iOS 12 NVST requires H.264."
         case .missingPeerFingerprint: return "NVST peer fingerprint was missing or invalid."

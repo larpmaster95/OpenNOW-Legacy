@@ -142,3 +142,37 @@ func testMediaHealth() {
 }
 try testEncryptedVideo()
 testMediaHealth()
+
+func testVideoStartupParity() throws {
+    check(NvstVideoStartupPolicy.pingVersion(setup:nil,describe:"6")==6,"DESCRIBE ping fallback")
+    check(NvstVideoStartupPolicy.pingVersion(setup:nil,describe:nil)==6,"default ping")
+    check(!NvstVideoStartupPolicy.ready(dtls:false,authenticatedVideo:0),"send alone is not readiness")
+    check(NvstVideoStartupPolicy.ready(dtls:true,authenticatedVideo:0),"DTLS readiness")
+    check(NvstVideoStartupPolicy.ready(dtls:false,authenticatedVideo:1),"authenticated media readiness")
+    check(NvstVideoStartupPolicy.keepPunching(elapsed:30,received:false),"do not abandon silent path at 7s")
+    var clock:TimeInterval=0
+    let ready=NvstVideoStartupPolicy.waitForReady(timeout:20,cancelled:{false},ready:{clock>=3},now:{clock},sleep:{clock+=1})
+    check(ready && clock==3,"wait for authentication")
+    clock=0
+    check(!NvstVideoStartupPolicy.waitForReady(timeout:20,cancelled:{false},ready:{false},now:{clock},sleep:{clock+=1}) && clock==20,"bounded wait")
+    check(!NvstVideoStartupPolicy.waitForReady(cancelled:{true},ready:{true}),"cancel before PLAY")
+    let input=NvstRtspNegotiationInput(sessionID:"fixture",rtspsEndpoints:["rtsps://seat.example.com:322"],resolution:"1280x720",fps:30,codec:"H264")
+    let seat=Seat()
+    let result=try NvstRtspNegotiator(reserver:Reserve(),connectionFactory:{_,_,_ in seat}).negotiate(input,onAnnounceReady:{ handoff in
+        check(seat.methods.last=="ANNOUNCE","readiness callback must precede PLAY")
+        var multi=handoff;multi.videoPeerPunchPorts=[48322,48323]
+        check(NvstVideoStartupPolicy.punchDestination(multi)==48322,"primary NATT destination")
+    })
+    check(seat.methods.last=="PLAY","PLAY after readiness callback")
+    result.release("test")
+    let timeout=Seat()
+    do {
+        _=try NvstRtspNegotiator(reserver:Reserve(),connectionFactory:{_,_,_ in timeout}).negotiate(input,onAnnounceReady:{_ in throw LegacyNvstRuntimeError.transportReadinessTimeout})
+        fatalError("readiness timeout accepted")
+    } catch { check(!timeout.methods.contains("PLAY"),"must not PLAY on failed readiness") }
+    var gs=Data(repeating:0,count:32);gs[0]=0x90;gs[12]=0x47;gs[13]=0x53;gs[15]=4
+    check(NvstVideoStartupPolicy.looksLikeMjolnir(gs),"detect GS video header on bundle")
+    check(!NvstVideoStartupPolicy.looksLikeMjolnir(Data([0x80,111])+Data(repeating:0,count:30)),"audio not video")
+    print("PASS: authenticated pre-PLAY gate, primary NATT route, unconnected punches and bundle diagnostics")
+}
+try testVideoStartupParity()

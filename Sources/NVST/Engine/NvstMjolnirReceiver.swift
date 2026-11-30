@@ -542,7 +542,10 @@ extension NvstMjolnirReceiver {
             mappedPort: port,
             integrityKey: Data(credentials.localPassword.utf8)
         ) else { return }
-        send(response)
+        // Reply to the actual source of the request, rather than the first advertised port.
+        guard host == handoff.videoPeerIP,
+              handoff.effectiveVideoPeerPunchPorts.contains(port),
+              send(response, toPort: port) else { return }
         counterLock.lock()
         counters.responsesSent += 1
         counterLock.unlock()
@@ -575,7 +578,7 @@ extension NvstMjolnirReceiver {
         if punchCount == Self.punchBurstCount {
             startHolePunch(interval: Self.pingIntervalAfterConnection)
         }
-        if let punchStartedAt, Date().timeIntervalSince(punchStartedAt) > Self.punchDuration {
+        if let punchStartedAt, !NvstVideoStartupPolicy.keepPunching(elapsed: Date().timeIntervalSince(punchStartedAt), received: connected) {
             pingTimer?.cancel()
             pingTimer = nil
             return
@@ -591,13 +594,9 @@ extension NvstMjolnirReceiver {
             remotePassword: Data(credentials.remotePassword.utf8),
             transactionID: NvstBundleIceProbe.transactionID()
         ) else { return }
-        // Every port of the seat's advertised `X-GS-ServerPort` range, so a sender on the second
-        // port is never filtered by a NAT that only saw the first one punched.
-        var sentAny = false
-        for port in handoff.effectiveVideoPeerPunchPorts {
-            if send(request, toPort: port) { sentAny = true }
-        }
-        guard sentAny else { return }
+        // Desktop nvst.rs: video_natt_targets_first_port_while_media_accepts_the_range.
+        // A range describes accepted inbound media, not multiple NATT targets.
+        guard send(request, toPort: NvstVideoStartupPolicy.punchDestination(handoff)) else { return }
         counterLock.lock()
         counters.punchesSent += 1
         counterLock.unlock()

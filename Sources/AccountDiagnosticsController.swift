@@ -34,7 +34,7 @@ final class AccountDiagnosticsController: UIViewController {
         let scope = AccountDiagnosticsWire.scopeSummary(tokens.grantedScope)
         client.accountDiagnostics { [weak self] text in
             guard let self = self, self.generation == current, LegacyAccount.load()?.accessToken == tokens.accessToken else { return }
-            self.report.text = "OpenNOW Legacy 0.7.2\nRead-only account diagnostics\nNative iOS / WebRTC\n\n" + scope + "\nRefresh credential: " + (tokens.refreshToken == nil ? "not supplied" : "provider supplied") + "\nClient credential: " + AuthLifecycle.clientSummary(tokens) + "\nRenewal: " + LegacyAccount.auth.lastOutcome + "\n\n" + text + "\n\nRecent protocol activity (redacted):\n" + ProtocolTrace.shared.report() + "\n\nThese checks do not grant access. NVIDIA may still reject a session for this device or game. Check account and storefront settings using the official client."
+            self.report.text = "OpenNOW Legacy 0.7.3\nRead-only account diagnostics\nNative iOS / WebRTC\n\n" + scope + "\nRefresh credential: " + (tokens.refreshToken == nil ? "not supplied" : "provider supplied") + "\nClient credential: " + AuthLifecycle.clientSummary(tokens) + "\nRenewal: " + LegacyAccount.auth.lastOutcome + "\n\n" + text + "\n\nRecent protocol activity (redacted):\n" + ProtocolTrace.shared.report() + "\n\nThese checks do not grant access. NVIDIA may still reject a session for this device or game. Check account and storefront settings using the official client."
             self.report.setContentOffset(.zero, animated: false)
         }
     }

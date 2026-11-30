@@ -17,6 +17,8 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     private var startedAt=Date(),lastFrameAt=Date(), gotFrame=false
     private var deliveredFrames: UInt64=0
     private var playOutcome="not reached"
+    private var negotiatedRoute: String = "not reached"
+    private var prePlayReadiness = "not reached"
     private let endpoint:String,id:String,profile:StreamVideoProfile
     private let onProgress:(String)->Void,onFrame:(RTCVideoFrame)->Void,onReady:()->Void,onAudio:(String)->Void,onInput:(Bool)->Void,onHealth:(String)->Void,onError:(String)->Void
     init(endpoint:String,id:String,profile:StreamVideoProfile,progress:@escaping(String)->Void,frame:@escaping(RTCVideoFrame)->Void,ready:@escaping()->Void,audio:@escaping(String)->Void,input:@escaping(Bool)->Void,health:@escaping(String)->Void,failure:@escaping(String)->Void){
@@ -32,7 +34,18 @@ final class LegacyNvstRuntime: @unchecked Sendable {
         do{
             let negotiated=try NvstRtspNegotiator(reserver:reservation,isCancelled:{[weak self] in self?.stopped ?? true},onProgress:{[weak self] stage in self?.onProgress("NVST: \(stage.rawValue)…")}).negotiate(request,onVideoReady:{[weak self] handoff in
                 guard let self=self,!self.stopped else{throw LegacyNvstCancelled()};try self.startVideo(handoff)
-            },onAnnounceReady:{[weak self] _ in guard let self=self,!self.stopped else{throw LegacyNvstCancelled()};self.receiver?.beginHolePunch();Thread.sleep(forTimeInterval:0.06)})
+            },onAnnounceReady:{[weak self] _ in
+                guard let self=self,!self.stopped else{throw LegacyNvstCancelled()}
+                self.receiver?.beginHolePunch()
+                self.prePlayReadiness = "waiting"
+                self.onProgress("NVST: authenticating media transport before PLAY…")
+                let ready = NvstVideoStartupPolicy.waitForReady(cancelled: { self.stopped }, ready: {
+                    NvstVideoStartupPolicy.ready(dtls: self.bundle?.isDTLSReady ?? false, authenticatedVideo: self.receiver?.stats.authenticatedPackets ?? 0)
+                })
+                guard !self.stopped else { throw LegacyNvstCancelled() }
+                guard ready else { self.prePlayReadiness = "timeout"; throw LegacyNvstRuntimeError.transportReadinessTimeout }
+                self.prePlayReadiness = self.bundle?.isDTLSReady == true ? "authenticated DTLS" : "authenticated video"
+            })
             control=negotiated
             playOutcome=negotiated.steps.contains("play") ? "PLAY 200" : negotiated.steps.contains("play-455") ? "PLAY 455 (ANNOUNCE-only)" : "PLAY skipped by seat"
             guard !stopped else{shutdown();return}
@@ -49,6 +62,7 @@ final class LegacyNvstRuntime: @unchecked Sendable {
     }
     private func startVideo(_ handoff:NVSTVideoHandoff)throws{
         guard handoff.codec == .h264 else{throw LegacyNvstRuntimeError.unsupportedCodec}
+        negotiatedRoute = "dedicated video; offered unified=\(handoff.unifiedSocketOffered) offered bundle video=\(handoff.nativeBundleVideoOffered) official=\(handoff.officialCloudPath) SETUP empty transport=\(handoff.emptySetupTransport) local video port=\(handoff.clientUDPPort) peer primary port=\(handoff.videoPeerPort) offered port count=\(handoff.effectiveVideoPeerPunchPorts.count) ping version=\(handoff.pingVersion.map(String.init) ?? "unknown") ping payload bytes=\(handoff.pingPayload.utf8.count)"
         generation &+= 1;let g=generation
         feedback.stop();receiver?.stop();pipeline?.stop();decoder?.invalidate();bundle?.close();bundle=nil;activated=false
         let decoder=NvstVideoToolboxDecoder();self.decoder=decoder
@@ -142,10 +156,10 @@ final class LegacyNvstRuntime: @unchecked Sendable {
         }
     }
     private func mediaHealth()->NvstMediaHealth {
-        var h=NvstMediaHealth();h.play=playOutcome
+        var h=NvstMediaHealth();h.play=playOutcome;h.route=negotiatedRoute;h.prePlay=prePlayReadiness
         h.rendered=lock.legacyWithLock {deliveredFrames}
         if let b=bundle {
-            h.dtls=b.isDTLSReady;h.control=b.isControlChannelOpen;h.feedback=b.isFeedbackChannelOpen;h.input=b.isInputReady;h.sctpPackets=b.receivedSCTPPackets
+            h.bundleVideoCandidates=b.bundleVideoCandidates;h.dtls=b.isDTLSReady;h.control=b.isControlChannelOpen;h.feedback=b.isFeedbackChannelOpen;h.input=b.isInputReady;h.sctpPackets=b.receivedSCTPPackets
             let wire=b.mediaHealthCounters;h.bundleStun=wire.stun;h.bundleDTLSPackets=wire.dtls;h.bundlePunches=wire.punches;h.bundleSendFailures=wire.failures
             if let audio=b.audioReception(){h.audioPackets=audio.packets;h.audioSamples=audio.samples}
         }

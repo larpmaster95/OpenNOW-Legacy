@@ -118,6 +118,11 @@ public struct NVSTVideoHandoff: Equatable, Sendable {
     /// `videoPeerPort` (the first of them) stays the destination for everything else. Empty means
     /// the range was not advertised and only `videoPeerPort` is punched.
     public var videoPeerPunchPorts: [UInt16] = []
+    /// Server-side routing flags, collected without exposing credentials.
+    public var unifiedSocketOffered: Bool = false
+    public var nativeBundleVideoOffered: Bool = false
+    public var officialCloudPath: Bool = false
+    public var emptySetupTransport: Bool = false
 
     public var effectiveVideoPeerPunchPorts: [UInt16] {
         videoPeerPunchPorts.isEmpty ? [videoPeerPort] : videoPeerPunchPorts

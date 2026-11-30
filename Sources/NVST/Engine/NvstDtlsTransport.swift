@@ -87,6 +87,8 @@ public final class NvstDtlsTransport: @unchecked Sendable {
     private var nextPunchAt = DispatchTime.now()
     private var _applicationDatagrams: UInt64 = 0
     private var _stunReceived: UInt64 = 0, _dtlsReceived: UInt64 = 0, _punchesSent: UInt64 = 0, _punchFailures: UInt64 = 0
+    private var _bundleVideoCandidates: UInt64 = 0
+    var bundleVideoCandidates: UInt64 { lock.legacyWithLock { _bundleVideoCandidates } }
     var mediaHealthCounters: (stun: UInt64, dtls: UInt64, punches: UInt64, failures: UInt64) {
         lock.legacyWithLock { (_stunReceived,_dtlsReceived,_punchesSent,_punchFailures) }
     }
@@ -262,6 +264,9 @@ public final class NvstDtlsTransport: @unchecked Sendable {
             guard isHandshakeComplete else { return }
             reportCompletionOnce()
         case .srtp(let audio):
+            if NvstVideoStartupPolicy.looksLikeMjolnir(audio) {
+                lock.legacyWithLock { _bundleVideoCandidates &+= 1 }
+            }
             onSecureAudio?(audio)
         case .stun:
             lock.legacyWithLock { _stunReceived &+= 1 }
