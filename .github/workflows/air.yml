@@ -2,6 +2,7 @@ name: OpenNOW Air
 on:
   push:
     branches: [ipad-air-ios16]
+    paths: ["Sources/**", "build.sh", "prepare.py", "AirLink.html"]
   workflow_dispatch:
 permissions:
   contents: read
