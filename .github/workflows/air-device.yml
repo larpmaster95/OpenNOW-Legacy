@@ -1,0 +1,107 @@
+name: Air device build
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  device:
+    name: Compile on ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 35
+    outputs:
+      selected: ${{ steps.pick.outputs.selected }}
+    steps:
+      - id: pick
+        name: Use the first available runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POOL: ${{ inputs.runner }}
+        run: |
+          set -euo pipefail
+          sleep 4
+          first=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[] | select(.name | contains("Compile on macos-")) | select(.status == "in_progress" or .conclusion == "success")] | sort_by(.started_at,.id) | .[0].name // ""')
+          echo "First active job is $first"
+          if [[ -z "$first" || "$first" == *"$POOL"* ]]; then
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "selected=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        if: steps.pick.outputs.selected == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: steps.pick.outputs.selected == 'true'
+        with:
+          repository: OpenCloudGaming/OpenNOW
+          ref: ad8b82b35736318962ebe481e5e10cca8ddb202b
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: ios
+      - name: Select Xcode 26 and verify pinned sources
+        if: steps.pick.outputs.selected == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = ad8b82b35736318962ebe481e5e10cca8ddb202b
+          xcode=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
+      - name: Apply Swift changes and prepare libraries
+        if: steps.pick.outputs.selected == 'true'
+        run: bash build.sh prepare
+      - name: Compile release app
+        if: steps.pick.outputs.selected == 'true'
+        run: |
+          set -euo pipefail
+          bash build.sh compile 2>&1 | tee build.log | awk '/error:|^\*\*|^SwiftCompile|^Ld |^CompileAssetCatalog/ {print substr($0,1,600); fflush()}' || { tail -25 build.log; exit 1; }
+      - name: Verify arm64, deployment target and IPA archive
+        if: steps.pick.outputs.selected == 'true'
+        run: bash build.sh package
+      - uses: actions/upload-artifact@v6
+        if: steps.pick.outputs.selected == 'true'
+        with:
+          name: OpenNOW-Air-${{ inputs.runner }}
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: build-log-${{ inputs.runner }}
+          path: build.log
+          if-no-files-found: ignore
+          overwrite: true
+  publish:
+    needs: device
+    concurrency: publish-air-${{ github.run_id }}
+    if: needs.device.outputs.selected == 'true' && github.ref == 'refs/heads/ipad-air-ios16'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: OpenNOW-Air-${{ inputs.runner }}
+          path: dist
+      - name: Verify and publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          tag="air-1.2.0-${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Already published $tag"
+            exit 0
+          fi
+          gh release create "$tag" OpenNOW-Air-unsigned.ipa AirLink.html SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "OpenNOW Air 1.2 • iPadOS 16.4+ • Build $GITHUB_RUN_NUMBER" \
+            --notes "Unsigned arm64 IPA. Sign the app, embedded extension and framework before installation. Built from OpenCloudGaming/OpenNOW iOS ad8b82b with Air Deck, 4:3 H.264 presets, a controller tester and optional PC Link. Experimental on iPad Air 1. For keyboard and mouse, download AirLink.html, open it locally in desktop Chrome or Edge and start PC Link from Stream Controls. Esc releases capture. F8 sends Escape. [Setup and troubleshooting](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | [.name,.size,.state,.url] | @tsv)'

@@ -3,84 +3,52 @@ run-name: iPadOS 16 • arm64 IPA • build ${{ github.run_number }}
 on:
   push:
     branches: [ipad-air-ios16]
-    paths: ["Sources/**", "build.sh", "prepare.py", "AirLink.html", ".github/workflows/air.yml"]
+    paths: ["Sources/**", "build.sh", "prepare.py", "AirLink.html", ".github/workflows/air.yml", ".github/workflows/air-device.yml"]
   workflow_dispatch:
-    inputs:
-      runner:
-        description: macOS image
-        type: choice
-        default: macos-15
-        options: [macos-15, macos-26]
 permissions:
   contents: read
 concurrency:
   group: air-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  device:
-    name: iPadOS arm64 • Xcode
-    runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          repository: OpenCloudGaming/OpenNOW
-          ref: ad8b82b35736318962ebe481e5e10cca8ddb202b
-          path: upstream
-          persist-credentials: false
-          sparse-checkout: ios
-      - name: Select Xcode 26 and verify pinned sources
-        run: |
-          set -euo pipefail
-          test "$(git -C upstream rev-parse HEAD)" = ad8b82b35736318962ebe481e5e10cca8ddb202b
-          xcode=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
-          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
-      - name: Apply Swift changes and prepare libraries
-        run: bash build.sh prepare
-      - name: Compile release app
-        run: |
-          set -euo pipefail
-          bash build.sh compile 2>&1 | tee build.log | awk '/error:|^\*\*|^SwiftCompile|^Ld |^CompileAssetCatalog/ {print substr($0,1,600); fflush()}' || { tail -25 build.log; exit 1; }
-      - name: Verify arm64, deployment target and IPA archive
-        run: bash build.sh package
-      - uses: actions/upload-artifact@v6
-        with:
-          name: OpenNOW-Air
-          path: dist/*
-          if-no-files-found: error
-          overwrite: true
-      - uses: actions/upload-artifact@v6
-        if: failure()
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
-          overwrite: true
-  publish:
-    needs: device
-    if: github.ref == 'refs/heads/ipad-air-ios16'
-    runs-on: ubuntu-latest
+  primary:
     permissions:
+      actions: read
       contents: write
+    uses: ./.github/workflows/air-device.yml
+    with:
+      runner: macos-26
+  queue:
+    name: Check runner availability
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      fallback: ${{ steps.check.outputs.fallback }}
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: OpenNOW-Air
-          path: dist
-      - name: Verify and publish
-        working-directory: dist
+      - id: check
+        name: Allow a second pool if the first stays queued for 90 seconds
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha256sum --check SHA256SUMS.txt
-          tag="air-1.2.0-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" OpenNOW-Air-unsigned.ipa AirLink.html SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "OpenNOW Air 1.2 • iPadOS 16.4+ • Build $GITHUB_RUN_NUMBER" \
-            --notes "Unsigned arm64 IPA. Sign the app, embedded extension and framework before installation. Built from OpenCloudGaming/OpenNOW iOS ad8b82b with Air Deck, 4:3 H.264 presets, a controller tester and optional PC Link. Experimental on iPad Air 1. For keyboard and mouse, download AirLink.html, open it locally in desktop Chrome or Edge and start PC Link from Stream Controls. Esc releases capture. F8 sends Escape. [Setup and troubleshooting](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)"
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | [.name,.size,.state,.url] | @tsv)'
+          for i in {1..9}; do
+            sleep 10
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[] | select(.name | contains("macos-26"))][0].status // "waiting"')
+            echo "macos-26 is $state"
+            if [[ "$state" = in_progress || "$state" = completed ]]; then
+              echo "fallback=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "fallback=true" >> "$GITHUB_OUTPUT"
+  fallback:
+    needs: queue
+    if: needs.queue.outputs.fallback == 'true'
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/air-device.yml
+    with:
+      runner: macos-15
