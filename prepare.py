@@ -104,3 +104,37 @@ stream("        videoActive = false\n        renderedFrameCount",
        "        airLink.releaseAll()\n        videoActive = false\n        renderedFrameCount")
 stream("        isPictureInPictureActive = active",
        "        if active { airLink.stop() }\n        isPictureInPictureActive = active")
+
+# Swift 6.2 on macOS 15 exhausts its type-checking budget on these expressions.
+def replace_region(name, start, end, replacement):
+    source = (app / (name + ".swift")).read_text()
+    begin = source.index(start)
+    finish = source.index(end, begin)
+    edit(name, source[begin:finish], replacement)
+
+
+replace_region("OpenNOWStore", "func catalogSearchText(for game: CloudGame)", "\nenum CatalogGameSort:",
+               r'''func catalogSearchText(for game: CloudGame) -> String {
+    let fields: [String?] = [game.title, game.genre, game.platform, game.summary,
+                             game.longDescription, game.publisher, game.developer]
+    var text: [String] = fields.compactMap { $0 }
+    text.append(contentsOf: game.featureLabels ?? [])
+    text.append(contentsOf: game.tags ?? [])
+    text.append(contentsOf: game.stores ?? [])
+    text.append(contentsOf: game.launchOptions.map(\.storefront))
+    return text.joined(separator: " ")
+}
+''')
+replace_region("LibraryView", "            let searchableText = ([game.title", "            entries.append(LibraryCatalogEntry(",
+               "            let searchableText = catalogSearchText(for: game)\n")
+replace_region("NativeStreamAV1", "        var bytes = Data([\n            0x81, UInt8(profile", "        bytes.append(sequenceOBU)",
+               '''        var flags: Int = tier << 7
+        if bitDepth > 8 { flags |= 0x40 }
+        if bitDepth == 12 { flags |= 0x20 }
+        flags |= monochrome << 4
+        flags |= subsamplingX << 3
+        flags |= subsamplingY << 2
+        flags |= chromaPosition
+        let profileLevel = UInt8((profile << 5) | level)
+        var bytes = Data([0x81, profileLevel, UInt8(flags), 0])
+''')
