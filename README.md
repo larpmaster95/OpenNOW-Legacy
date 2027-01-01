@@ -37,7 +37,7 @@ Pair a compatible controller in iPad Settings → Bluetooth. Enable passthrough 
 
 This branch applies a small overlay to [OpenCloudGaming/OpenNOW iOS build 190](https://github.com/OpenCloudGaming/OpenNOW/tree/ad8b82b35736318962ebe481e5e10cca8ddb202b/ios). The upload and the pinned Git revision match. The existing authentication, game catalog, WebRTC/NVST, touch and controller paths remain upstream. The widget uses its existing compact layout without an iOS 27-only API. The new bundle ID keeps Air separate from Legacy.
 
-On macOS with Xcode 26.6 and the iOS platform installed, start in a clean checkout of this branch and run once per fresh upstream checkout.
+On macOS with Xcode 26.3 or 26.6 and the iOS platform installed, start in a clean checkout of this branch and run once per fresh upstream checkout.
 
 ```sh
 git clone --no-checkout https://github.com/OpenCloudGaming/OpenNOW.git upstream
