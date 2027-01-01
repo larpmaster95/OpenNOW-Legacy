@@ -14,9 +14,11 @@ mkdir -p dist Payload
 app=Payload/OpenNOWiOS.app
 ditto dd/Build/Products/Release-iphoneos/OpenNOWiOS.app "$app"
 for binary in "$app/OpenNOWiOS" "$app/Frameworks/WebRTC.framework/WebRTC"; do
-  xcrun lipo -verify_arch arm64 "$binary"
+  xcrun lipo "$binary" -verify_arch arm64
   xcrun vtool -show-build "$binary"
 done
 [ "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 16.4 ]
 ditto -c -k --keepParent Payload dist/OpenNOW-Air-unsigned.ipa
 unzip -tq dist/OpenNOW-Air-unsigned.ipa
+cp AirLink.html dist/
+(cd dist && shasum -a 256 AirLink.html OpenNOW-Air-unsigned.ipa > SHA256SUMS.txt)

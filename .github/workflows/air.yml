@@ -13,10 +13,10 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: OpenCloudGaming/OpenNOW
           ref: ad8b82b35736318962ebe481e5e10cca8ddb202b
@@ -27,14 +27,38 @@ jobs:
         run: |
           set -eo pipefail
           export DEVELOPER_DIR="$(ls -d /Applications/Xcode_[0-9]*.app | sort -V | tail -1)/Contents/Developer"
-          bash build.sh 2>&1 | tee build.log | grep -E 'error:|^\*\*|^Xcode|^Installed|^Build version|^Test ' || { tail -30 build.log; exit 1; }
-      - uses: actions/upload-artifact@v4
+          bash build.sh 2>&1 | tee build.log | grep -E 'error:|^\*\*|^Xcode|^Installed|^Build version|^Test |^    minos|^No errors' || { tail -30 build.log; exit 1; }
+      - uses: actions/upload-artifact@v6
         with:
           name: OpenNOW-Air
           path: dist/*
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: build-log
           path: build.log
+  publish:
+    needs: device
+    if: github.ref == 'refs/heads/ipad-air-ios16'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: OpenNOW-Air
+          path: dist
+      - name: Verify and publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          tag="air-1.2.0-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" OpenNOW-Air-unsigned.ipa AirLink.html SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "OpenNOW Air 1.2 • iPadOS 16.4+ • Build $GITHUB_RUN_NUMBER" \
+            --notes "Unsigned arm64 IPA. Sign the app, embedded extension and framework before installation. Built from OpenCloudGaming/OpenNOW iOS ad8b82b with Air Deck, 4:3 H.264 presets, a controller tester and optional PC Link. Experimental on iPad Air 1. For keyboard and mouse, download AirLink.html, open it locally in desktop Chrome or Edge and start PC Link from Stream Controls. Esc releases capture. F8 sends Escape. [Setup and troubleshooting](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | [.name,.size,.state,.url] | @tsv)'

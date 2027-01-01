@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ws:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>PC Link · OpenNOW Air</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at 78% -20%,#123d41,transparent 55%),#080f18;color:#f0f4f7;font:16px/1.45 system-ui,sans-serif;--green:#76ffcd;--muted:#a7bac8}
+main{width:min(920px,92vw);padding:32px 0}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{margin-bottom:40px;font-weight:650;letter-spacing:-.5px;font-size:21px}
+header b{color:var(--green)}
+#state,.eyebrow{font:700 12px ui-monospace,monospace;text-transform:uppercase;letter-spacing:1.5px;color:var(--green)}
+#state{border-radius:20px;background:#76ffcd0d;padding:9px 14px;border:1px solid #76ffcd38}
+#state:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:9px}
+article{display:grid;grid-template-columns:1fr 1fr;border-radius:28px;border:1px solid #304450;overflow:hidden;background:#101b26;box-shadow:0 22px 70px #0004}
+section{padding:clamp(20px,4vw,42px)}
+aside{display:grid;align-content:center;padding:40px;background:radial-gradient(ellipse at 50% 34%,#204d54,#0b222e 80%);text-align:center}
+svg{width:100%;max-height:200px;display:block;margin:0 auto 20px;color:var(--green)}
+h1{font-size:34px;line-height:1.1;margin:12px 0;letter-spacing:-1.4px}
+h2{font-size:21px;letter-spacing:-.5px;margin:10px 0 0}
+p,footer{color:var(--muted);font-size:14px}
+label{display:block;margin:22px 0 7px;font-size:14px;font-weight:600}
+input,button{background:#0a121d;color:inherit;padding:14px;border-radius:12px;border:1px solid #354755;width:100%;font:16px ui-monospace,monospace}
+input:disabled{opacity:.65}
+button{cursor:pointer;margin-top:22px;background:var(--green);color:#062720;font:bold 16px system-ui;border-color:transparent;min-height:50px}
+button:hover{filter:brightness(.92)}
+button:disabled{cursor:default;background:#28434b;color:#afcad0}
+button:focus-visible,input:focus-visible{outline:2px solid #8bf9dd;outline-offset:3px}
+#capture{margin-top:10px}
+#connect.cancel{color:#e1ebf6;background:#1f3142}
+kbd{font:13px monospace;color:white;border:1px solid #405568;padding:4px 8px;border-radius:6px}
+footer{margin-top:24px;flex-wrap:wrap;line-height:2}
+#hint{min-height:42px}
+#msg{margin:12px 0 0;color:#ffbc8c}
+body.live article{border-color:var(--green)}
+body.live svg{filter:drop-shadow(0 0 8px #76ffcd55)}
+@media(max-width:680px){article{grid-template-columns:1fr}aside{padding:24px}svg{max-height:110px}header{margin-bottom:20px}}
+</style>
+<main>
+<header><span>OpenNOW <b>Air</b></span><span id="state" role="status">Offline</span></header>
+<article>
+<section>
+<div class="eyebrow">PC Link &nbsp;/&nbsp; Wi-Fi</div>
+<h1>Play on your iPad</h1>
+<p>Open Stream Controls → PC Link on your iPad, then choose Start PC Link.</p>
+<form id="pair" autocomplete="off">
+<label for="host">iPad address</label>
+<input required id="host" placeholder="192.168.1.42" inputmode="decimal" maxlength="15" spellcheck="false">
+<label for="code">Pairing code</label>
+<input id="code" required type="password" placeholder="5 groups of 4 characters" maxlength="32" autocomplete="off" spellcheck="false">
+<button id="connect">Pair with iPad</button>
+</form>
+<p role="alert" id="msg" hidden></p>
+</section>
+<aside>
+<svg viewBox="0 0 320 190" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<defs><pattern id="keys" width="17" height="16" patternUnits="userSpaceOnUse"><rect width="13" height="12" rx="2" fill="#50808a" stroke="none"/></pattern></defs>
+<rect x="72" y="8" width="176" height="125" rx="11" fill="#102932"/>
+<rect x="82" y="18" width="148" height="105" rx="4" stroke="#3c646e"/>
+<circle cx="239" cy="70" r="4" stroke="#59818a"/>
+<path d="M128 71h12l12-23 14 42 10-19h15" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="104" width="188" height="77" rx="9" fill="#122633"/>
+<rect x="40" y="114" width="166" height="41" fill="url(#keys)" stroke="none"/>
+<path d="M84 167h75" stroke-width="7" stroke-linecap="round"/>
+<rect x="242" y="110" width="42" height="70" rx="21" fill="#122633"/>
+<path d="M263 120v13" stroke-width="5" stroke-linecap="round"/>
+</svg>
+<h2 id="heading">Keyboard + mouse</h2>
+<p id="hint">Only this tab sends game input. Pair on the same trusted network, then close the iPad menus.</p>
+<button id="capture" disabled>Capture input</button>
+</aside>
+</article>
+<footer><span><kbd>Esc</kbd> Release &nbsp; <kbd>F8</kbd> Game Escape</span><span>Adjust sensitivity in Stream Controls → Mouse &amp; touch input</span></footer>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const host = el('host'), code = el('code'), connect = el('connect'), capture = el('capture');
+const enc = new TextEncoder();
+let peer = null;
+function showError(text) {
+  el('msg').textContent = text;
+  el('msg').hidden = !text;
+}
+function update() {
+  const ready = !!peer?.paired, live = !!peer?.live;
+  document.body.classList.toggle('live', live);
+  el('state').textContent = live ? 'Playing' : ready ? 'Paired' : peer ? 'Pairing' : 'Offline';
+  el('heading').textContent = live ? 'Input captured' : ready ? 'Ready to play' : 'Keyboard + mouse';
+  el('hint').textContent = live ? 'Keep this tab active. Press Esc to release the mouse and keyboard.' :
+    ready ? 'Close both iPad menus. Click Capture input to play, then look at your iPad.' :
+    'Only this tab sends game input. Pair on the same trusted network, then close the iPad menus.';
+  host.disabled = code.disabled = !!peer;
+  connect.textContent = peer ? 'Disconnect' : 'Pair with iPad';
+  connect.classList.toggle('cancel', !!peer);
+  capture.disabled = !ready || live;
+  capture.textContent = live ? 'Press Esc to release' : 'Capture input';
+}
+function end(p, why = '') {
+  if (!p || peer !== p) return;
+  peer = null;
+  clearInterval(p.timer);
+  clearTimeout(p.timeout);
+  clearTimeout(p.motion);
+  p.socket.close();
+  if (document.pointerLockElement) document.exitPointerLock();
+  showError(why);
+  update();
+}
+function send(p, message) {
+  if (!p || p !== peer || !p.key) return;
+  if (p.pending >= 80 || p.socket.bufferedAmount > 16384) return end(p,'Link stalled. Start a new code on the iPad.');
+  const iv = new Uint8Array(12);
+  new DataView(iv.buffer).setBigUint64(4, p.count++);
+  p.pending++;
+  p.chain = p.chain.then(async () => {
+    if (peer !== p) return;
+    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv}, p.key, enc.encode(message));
+    if (peer === p) p.socket.send(bytes);
+    p.pending--;
+  }).catch(() => end(p,'Connection lost. Start a new code.'));
+}
+async function handshake(p, frame) {
+  if (p !== peer || p.paired) return;
+  if (p.key && frame.byteLength === 1 && frame[0] === 1) {
+    clearTimeout(p.timeout);
+    p.paired = true;
+    p.timer = setInterval(() => send(p,'ping'), 400);
+    update();
+    return;
+  }
+  if (p.started || frame.byteLength !== 48) return end(p,'Invalid response.');
+  p.started = true;
+  const challenge = frame.slice(0,16);
+  const mac = await crypto.subtle.importKey('raw',p.secret,{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  if (!await crypto.subtle.verify('HMAC',mac,frame.slice(16),challenge))
+    return end(p,'Pairing code mismatch. Restart PC Link for a fresh code.');
+  const digest = await crypto.subtle.digest('SHA-256',new Uint8Array([...p.secret,...challenge]));
+  p.secret.fill(0);
+  p.key = await crypto.subtle.importKey('raw',digest,'AES-GCM',false,['encrypt']);
+  send(p,'hello');
+}
+el('pair').onsubmit = e => {
+  e.preventDefault();
+  if (peer) return end(peer);
+  showError('');
+  const ip = host.value.trim(), parts = ip.split('.');
+  if (parts.length !== 4 || !parts.every(x=>/^(0|[1-9][0-9]{0,2})$/.test(x) && +x <= 255)
+      || !(+parts[0]===10 || (+parts[0]===192 && +parts[1]===168) || (+parts[0]===172 && +parts[1]>=16 && +parts[1]<=31)))
+    return showError('Enter the private IPv4 address shown on your iPad.');
+  const raw = code.value.toUpperCase().replace(/[\s-]/g,'');
+  if (!/^[2-9A-HJ-NP-Z]{20}$/.test(raw)) return showError('Check the 20 characters in your code.');
+  if (!window.crypto?.subtle) return showError('Open the downloaded HTML directly in a current desktop browser.');
+  let socket;
+  try { socket = new WebSocket('ws://'+ip+':49716/'); }
+  catch { return showError('Local network access blocked. Check browser permissions.'); }
+  const p = peer = {socket,secret:enc.encode(raw),count:0n,chain:Promise.resolve(),pending:0,x:0,y:0};
+  code.value = '';
+  socket.binaryType = 'arraybuffer';
+  socket.onmessage = e => handshake(p,new Uint8Array(e.data)).catch(()=>end(p,'Pairing failed.'));
+  socket.onclose = socket.onerror = () => end(p,'Disconnected. Check Wi-Fi and local network permissions, then start a new code.');
+  p.timeout = setTimeout(()=>end(p,'Pairing timed out. Check the iPad address and try again.'),10000);
+  update();
+};
+function release() {
+  const p = peer;
+  if (!p?.live) return;
+  p.live = false;
+  clearTimeout(p.motion);
+  p.motion = null;
+  p.x = p.y = 0;
+  send(p,'reset');
+  if (document.pointerLockElement) document.exitPointerLock();
+  update();
+}
+capture.onclick = async () => {
+  if (!peer?.paired) return;
+  showError('');
+  capture.blur();
+  try { await document.body.requestPointerLock(); }
+  catch { showError('Click Capture again after a short pause.'); }
+};
+document.addEventListener('pointerlockchange',()=>{
+  if (document.pointerLockElement !== document.body) return release();
+  if (!peer?.paired) return document.exitPointerLock();
+  peer.live = true;
+  update();
+});
+window.addEventListener('blur', release);
+window.addEventListener('pagehide',()=>end(peer));
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) release(); });
+for (const type of ['keydown','keyup']) window.addEventListener(type,e=>{
+  if (!peer?.live) return;
+  if (e.code === 'Escape') return release();
+  e.preventDefault();
+  if (!e.repeat && /^[A-Za-z0-9]{1,25}$/.test(e.code))
+    send(peer,'k '+(e.code === 'F8'?'Escape':e.code)+' '+(e.type==='keydown'?1:0));
+});
+function flush(p) {
+  clearTimeout(p.motion);
+  p.motion = null;
+  const clip = n => Math.min(4096,Math.max(-4096,Math.round(n)));
+  if (p.x || p.y) send(p,'m '+clip(p.x)+' '+clip(p.y));
+  p.x = p.y = 0;
+}
+window.addEventListener('mousemove',e=>{
+  const p=peer;
+  if (!p?.live) return;
+  p.x += e.movementX;
+  p.y += e.movementY;
+  if (!p.motion) p.motion = setTimeout(()=>flush(p),5);
+});
+for (const type of ['mousedown','mouseup']) window.addEventListener(type,e=>{
+  if (!peer?.live || e.button<0 || e.button>4) return;
+  e.preventDefault();
+  flush(peer);
+  send(peer,'b '+(e.button+1)+' '+(e.type==='mousedown'?1:0));
+});
+window.addEventListener('contextmenu',e=>{if(peer?.live)e.preventDefault()});
+window.addEventListener('wheel',e=>{
+  if (!peer?.live || !e.deltaY) return;
+  e.preventDefault();
+  send(peer,'w '+(-Math.sign(e.deltaY)*120)+' 0');
+},{passive:false});
+</script>
+</html>
